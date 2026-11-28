@@ -6,10 +6,10 @@ Na capital do Rio de Janeiro, a correlação entre onde o crime é registrado e
 onde a atividade policial é registrada é de apenas 0,44. O YAMA existe para
 fechar essa distância.
 
-![Aplicação web do YAMA com um plano de 200 viaturas sobre o mapa de São Paulo](docs/yama-app.png)
+![Aplicação web do YAMA com um plano de 78 veículos sobre o mapa de São Paulo](docs/yama-app.png)
 
-*Plano para 200 viaturas em São Paulo: 85,7% de cobertura de risco modelada e
-2,3 minutos de tempo médio de resposta modelado.*
+*Plano para 78 veículos em São Paulo: 56,2% de cobertura de risco modelada e
+3,5 minutos de tempo médio de resposta modelado.*
 
 O **YAMA** é um sistema de apoio à decisão que indica a um comando de polícia
 *onde posicionar suas viaturas* para que as áreas com maior risco de crime
@@ -221,12 +221,22 @@ blocos do mapa. Os arquivos de instância necessários para rodar a aplicação 
 estão no repositório (`data/processed/`), então o pipeline de dados é
 opcional.
 
+**Nenhuma variável de ambiente, chave de API ou conta precisa ser
+configurada** para rodar e testar o projeto. As variáveis opcionais estão em
+[Configuração](#configuração).
+
+Se o Rust não estiver instalado, instale-o com o `rustup`
+(<https://rustup.rs>).
+
 ### 1. Clonar
 
 ```bash
-git clone git@github.com:calafite/hackaton-thing.git
+git clone --depth 1 https://github.com/calafite/hackaton-thing.git
 cd hackaton-thing
 ```
+
+O `--depth 1` é opcional; ele só evita baixar o histórico (o repositório inclui
+os conjuntos de dados, cerca de 200 MB; o clone leva um ou dois minutos).
 
 ### 2. Compilar e iniciar o solver
 
@@ -257,7 +267,35 @@ exemplo, ajuste os veículos disponíveis por tipo e gere um plano.
 Se o solver não estiver acessível, a aplicação web recorre a um pequeno solver
 de demonstração no navegador e identifica os resultados como demonstração.
 
-### 4. (Opcional) Reconstruir os dados
+### 4. Roteiro de teste
+
+Com o solver e a aplicação web rodando, em <http://localhost:5173>:
+
+1. Em **1. Escolha os dados da cidade**, selecione *São Paulo · amostra dia
+   todo*. O painel mostra quantas áreas, locais de patrulhamento e setores o
+   conjunto contém.
+2. Em **2. Defina suas prioridades**, confira o indicador *Serviço de
+   planejamento Rust conectado*, mantenha o perfil *Equilibrado* e os veículos
+   sugeridos.
+3. Clique em **Criar plano de patrulhamento**. O mapa mostra onde cada veículo
+   fica, e **3. O que seu plano significa** traz a cobertura de risco, o tempo
+   médio de resposta, a situação de cada setor e a curva de dimensionamento.
+4. Mude a quantidade de veículos de algum tipo ou o perfil e gere o plano de
+   novo para comparar. Com a mesma semente, o mesmo pedido devolve sempre o
+   mesmo plano.
+5. Para a cidade inteira (8.896 áreas), selecione *servidor: instance* na
+   mesma lista e gere o plano; leva cerca de um segundo e, com os 120
+   veículos padrão, resulta em 71,7% de cobertura de risco modelada.
+6. No painel **Assistente**, experimente "explique a solução" ou "piores
+   setores".
+7. Opcional: encerre o solver e recarregue a página. A aplicação passa a
+   indicar *Modo de demonstração* e usa o solver reduzido do navegador.
+
+Para testar só a API, sem a aplicação web, use o exemplo de `curl` em
+[Usando o solver diretamente](#usando-o-solver-diretamente); a resposta
+esperada começa com `{"schema":1,"recommended_p":20,...`.
+
+### 5. (Opcional) Reconstruir os dados
 
 ```bash
 python3 -m venv .venv
@@ -277,7 +315,7 @@ gera uma instância sintética no lugar.
 Para usar os novos arquivos como exemplos na web, copie os dois arquivos
 `*.small.json` para `web/public/examples/`.
 
-### 5. Rodar os testes
+### 6. (Opcional) Rodar os testes
 
 ```bash
 cd solver && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
