@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Instance, PlanResponse } from "./types";
+import { buildResultExport, downloadJson, resultFilename, type ExportedRequest } from "./exportResult";
 import { fetchInstance, healthCheck, listInstances, postPlan } from "./api";
 import { solveLocal } from "./localSolver";
 import { checkInstance } from "./schemaCheck";
@@ -14,6 +15,8 @@ export default function App() {
   const [instName, setInstName] = useState("");
   const [instSource, setInstSource] = useState("");
   const [plan, setPlan] = useState<PlanResponse | null>(null);
+  // Request that produced `plan`, kept so an export describes the run even if the form changed since.
+  const [planRequest, setPlanRequest] = useState<ExportedRequest | null>(null);
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [backendUp, setBackendUp] = useState<boolean | null>(null);
@@ -87,16 +90,20 @@ export default function App() {
     setRunError(null);
     const req = buildRequest(form, instance, instSource);
     try {
+      const { instance: _inline, ...sent } = req;
       if (form.useLocal || backendUp === false) {
         setPlan(solveLocal(instance, req));
       } else {
         setPlan(await postPlan(req));
       }
+      setPlanRequest(sent);
     } catch (e) {
       // backend went away mid-run — degrade to the local solver, loudly
       try {
         const p = solveLocal(instance, req);
         setPlan(p);
+        const { instance: _inline, ...sent } = req;
+        setPlanRequest(sent);
         setBackendUp(false);
       } catch {
         setRunError(`Falha ao executar o planejamento: ${(e as Error).message}`);
@@ -106,6 +113,11 @@ export default function App() {
     }
   }, [instance, instSource, form, backendUp]);
 
+  const exportResult = useCallback(() => {
+    if (!instance || !plan || !planRequest) return;
+    downloadJson(buildResultExport(instance, instName, planRequest, plan), resultFilename(instance));
+  }, [instance, instName, plan, planRequest]);
+
   return (
     <div className="shell">
       <LeftPanel
@@ -114,7 +126,7 @@ export default function App() {
         onPickExample={pickExample} onUpload={upload}
         onRun={run} running={running} runError={runError}
         backendUp={backendUp} backendRefs={backendRefs} onPickRef={pickExample}
-        plan={plan}
+        plan={plan} onExport={exportResult}
       />
       <main className="center">
         <MapView instance={instance} plan={plan} showRoutes={showRoutes} showCells={showCells} maxRoutes={maxRoutes} />
