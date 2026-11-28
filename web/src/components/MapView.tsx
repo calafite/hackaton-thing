@@ -246,7 +246,6 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
           "text-field": ["number-format", ["get", "units"], { locale: "pt-BR" }],
           "text-size": 12,
           "text-font": ["Noto Sans Bold"],
-          "text-offset": [0, -1.4],
           "text-allow-overlap": true,
         },
         paint: { "text-color": "#fff", "text-halo-color": "#000", "text-halo-width": 1.5 },
