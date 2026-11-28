@@ -13,15 +13,116 @@ use solver_core::model::{
 use solver_core::solvers::{Algo, Budget, sweep};
 use solver_core::{Problem, SolveError, T_PEN, plan};
 
+fn small_value() -> Value {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/processed/instance.small.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The small instance as a legacy artefact: any `available_units` stripped, so
+/// the tests do not depend on whether the data file already declares a fleet.
 fn small() -> &'static Instance {
     static INSTANCE: OnceLock<Instance> = OnceLock::new();
     INSTANCE.get_or_init(|| {
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../data/processed/instance.small.json");
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-        serde_json::from_str(&text).unwrap()
+        let mut v = small_value();
+        for u in v["unit_catalog"].as_array_mut().unwrap() {
+            u.as_object_mut().unwrap().remove("available_units");
+        }
+        serde_json::from_value(v).unwrap()
     })
+}
+
+/// The small instance with `available_units` injected per unit type
+/// (types not listed get none).
+fn small_with_fleet(counts: &[(&str, u32)]) -> Instance {
+    let mut v = small_value();
+    for u in v["unit_catalog"].as_array_mut().unwrap() {
+        let o = u.as_object_mut().unwrap();
+        o.remove("available_units");
+        let name = o["unit_type"].as_str().unwrap().to_string();
+        if let Some(&(_, n)) = counts.iter().find(|(ty, _)| *ty == name) {
+            o.insert("available_units".into(), json!(n));
+        }
+    }
+    serde_json::from_value(v).unwrap()
+}
+
+const SMALL_FLEET: [(&str, u32); 3] = [
+    ("StandardPatrol", 14),
+    ("MotoPatrol", 4),
+    ("TacticalUnit", 2),
+];
+
+fn count_type(resp: &PlanResponse, ty: &str) -> u32 {
+    resp.recommended_allocation
+        .assignments
+        .iter()
+        .filter(|a| a.unit_type == ty)
+        .count() as u32
+}
+
+fn meta_u32(resp: &PlanResponse, key: &str) -> u32 {
+    resp.meta.extra[key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("meta.{key} missing")) as u32
+}
+
+fn warnings(resp: &PlanResponse) -> Vec<String> {
+    serde_json::from_value(resp.meta.extra["warnings"].clone()).unwrap()
+}
+
+/// Rebuilds the recommended allocation and asserts that no feasible insertion
+/// from the unused part of the fleet would still gain coverage.
+fn assert_no_useful_unit_left(instance: &Instance, req: &PlanRequest, resp: &PlanResponse) {
+    let params = req.resolved_params().unwrap();
+    let problem = Problem::build(instance, &params).unwrap();
+    let mut st = State::new(&problem, Objective::from_params(&params));
+    for a in &resp.recommended_allocation.assignments {
+        st.add(
+            problem.pb_index(a.pb_id).unwrap(),
+            problem.unit_type_index(&a.unit_type).unwrap(),
+            1,
+        );
+    }
+    let mut busy = vec![0u32; problem.n_unit_types()];
+    for b in &req.busy_units {
+        busy[problem.unit_type_index(&b.unit_type).unwrap()] += 1;
+    }
+    let pool: Vec<u32> = problem
+        .unit_types
+        .iter()
+        .enumerate()
+        .map(|(t, u)| {
+            resp.meta.extra["fleet_pool_used"][&u.name]
+                .as_u64()
+                .map_or(u32::MAX / 2, |n| n as u32 - busy[t])
+        })
+        .collect();
+    let limits = Limits {
+        budget: meta_u32(resp, "deployable_units"),
+        pool,
+    };
+    validate(&problem, &st.placements(), &limits).unwrap();
+    let base = st.coverage();
+    for pb in 0..problem.n_pbs() {
+        for t in 0..problem.n_unit_types() {
+            let g = st.group_size(pb, t);
+            if !st.can_add(pb, t, g, &limits) {
+                continue;
+            }
+            let mut probe = st.clone();
+            probe.add(pb, t, g);
+            assert!(
+                probe.coverage() - base <= 1e-9,
+                "{} x{g} at pb {} would still gain {:.3e} coverage",
+                problem.unit_types[t].name,
+                problem.pb_ids[pb],
+                probe.coverage() - base
+            );
+        }
+    }
 }
 
 fn request(v: Value) -> PlanRequest {
@@ -64,26 +165,33 @@ fn check_response(instance: &Instance, req: &PlanRequest, resp: &PlanResponse) {
     }
     assert!((p_start..=req.p_max).contains(&resp.recommended_p));
     assert!((p_start..=req.p_max).contains(&resp.elbow_p));
-    let rec_point = resp
-        .sizing_curve
-        .iter()
-        .find(|s| s.p == resp.recommended_p)
-        .unwrap();
+    let placed = resp.recommended_allocation.assignments.len() as u32;
+    let deployable = meta_u32(resp, "deployable_units");
+    let unplaced = meta_u32(resp, "unplaced_units");
+    assert!(deployable <= req.p_max - p_busy);
+    assert_eq!(placed + unplaced, deployable);
+    assert_eq!(meta_u32(resp, "placed_units"), placed);
     match resp.recommendation_basis.as_str() {
-        "sla_target_met" => {
-            assert!(rec_point.sla_met);
-            assert!(
-                resp.sizing_curve
-                    .iter()
-                    .all(|s| s.p >= resp.recommended_p || !s.sla_met)
-            );
+        "full_fleet_deployed" => {
+            assert_eq!(unplaced, 0);
+            assert!(resp.meta.extra.get("unplaced_reason").is_none());
         }
-        "diminishing_returns_elbow" => {
-            assert!(resp.sizing_curve.iter().all(|s| !s.sla_met));
-            assert_eq!(resp.recommended_p, resp.elbow_p);
+        "coverage_saturated" => {
+            assert!(unplaced > 0);
+            assert!(resp.meta.extra["unplaced_reason"].is_string());
         }
         other => panic!("unexpected basis {other}"),
     }
+    assert_eq!(resp.recommended_p, (p_busy + placed).max(p_start));
+    // Past the recommended size nothing is added: the curve is flat.
+    assert!(
+        resp.sizing_curve
+            .iter()
+            .filter(|s| s.p > resp.recommended_p)
+            .all(|s| s.marginal_risk_gain_pct == 0.0)
+    );
+    let min_sla = resp.sizing_curve.iter().find(|s| s.sla_met).map(|s| s.p);
+    assert_eq!(resp.meta.extra["min_p_meeting_sla"], json!(min_sla));
     assert!(!resp.summary_banner.is_empty());
 
     let alloc = &resp.recommended_allocation;
@@ -151,6 +259,29 @@ fn check_response(instance: &Instance, req: &PlanRequest, resp: &PlanResponse) {
     if let Some(pool) = &req.fleet_pool {
         for (ty, n) in &per_type {
             assert!(*n <= pool.get(*ty).copied().unwrap_or(0), "{ty} over pool");
+        }
+    }
+    let pool_used = resp.meta.extra["fleet_pool_used"].as_object().unwrap();
+    assert_eq!(pool_used.len(), instance.unit_catalog.len());
+    let declared = instance
+        .unit_catalog
+        .iter()
+        .any(|u| u.available_units.is_some());
+    for u in &instance.unit_catalog {
+        let n = per_type.get(u.unit_type.as_str()).copied().unwrap_or(0);
+        if let Some(cap) = pool_used[&u.unit_type].as_u64() {
+            assert!(u64::from(n) <= cap, "{} over fleet_pool_used", u.unit_type);
+        }
+        if req.fleet_pool.is_none() && declared {
+            assert!(
+                n <= u.available_units.unwrap_or(0),
+                "{} over available_units",
+                u.unit_type
+            );
+            assert_eq!(
+                pool_used[&u.unit_type],
+                json!(u.available_units.unwrap_or(0))
+            );
         }
     }
 }
@@ -418,7 +549,10 @@ fn fleet_pool_is_respected() {
     };
     assert!(at(7) > at(6));
     assert!(at(12) - at(7) < 2.0);
-    assert_eq!(resp.recommendation_basis, "diminishing_returns_elbow");
+    assert_eq!(resp.recommendation_basis, "full_fleet_deployed");
+    assert_eq!(resp.recommended_p, 7);
+    assert_eq!(meta_u32(&resp, "deployable_units"), 6);
+    assert_eq!(resp.meta.extra["composition"], "fleet_pool");
 }
 
 fn unit(name: &str, cost: f64, tiers: &[ZoneTier], pair: Option<u32>) -> UnitSpec {
@@ -431,6 +565,7 @@ fn unit(name: &str, cost: f64, tiers: &[ZoneTier], pair: Option<u32>) -> UnitSpe
         t_cutoff_min: 12.0,
         allowed_zone_tiers: tiers.to_vec(),
         high_risk_min_paired: pair,
+        available_units: None,
     }
 }
 
@@ -702,6 +837,259 @@ fn default_roster_caps_composition_without_fleet_pool() {
     assert!(count("MotoPatrol") <= (0.2 * n).ceil());
     assert!(count("TacticalUnit") <= (0.1 * n).ceil());
     assert!(count("StandardPatrol") >= 1.0);
+}
+
+fn tiny_with_fleet(standard: u32, tactical: u32) -> Instance {
+    let mut instance = tiny();
+    instance.unit_catalog[0].available_units = Some(standard);
+    instance.unit_catalog[1].available_units = Some(tactical);
+    instance
+}
+
+#[test]
+fn instance_fleet_is_fully_deployed_while_demand_is_uncovered() {
+    let instance = tiny_with_fleet(3, 2);
+    for algo in ["greedy", "swap", "ils"] {
+        let req = request(json!({ "p_max": 10, "solver": { "algo": algo, "budget_ms": 20 } }));
+        let resp = plan(&instance, &req).unwrap();
+        check_response(&instance, &req, &resp);
+        assert_eq!(resp.recommendation_basis, "full_fleet_deployed");
+        assert_eq!(resp.recommended_p, 5);
+        assert_eq!(resp.recommended_allocation.assignments.len(), 5);
+        assert_eq!(count_type(&resp, "StandardPatrol"), 3);
+        assert_eq!(count_type(&resp, "TacticalUnit"), 2);
+        assert_eq!(meta_u32(&resp, "deployable_units"), 5);
+        assert_eq!(meta_u32(&resp, "unplaced_units"), 0);
+        assert_eq!(
+            resp.meta.extra["fleet_pool_used"],
+            json!({ "StandardPatrol": 3, "TacticalUnit": 2 })
+        );
+        assert_eq!(resp.meta.extra["composition"], "instance_available_units");
+        assert!(
+            resp.summary_banner
+                .starts_with("Deploying all 5 available units")
+        );
+        assert!(warnings(&resp).iter().all(|w| !w.contains("fleet counts")));
+        assert_eq!(resp.sizing_curve.len(), 10);
+    }
+
+    // A real cost penalty must not keep a useful unit in the garage either.
+    let req = request(json!({ "p_max": 10, "overrides": { "mu_cost": 5.0 } }));
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(resp.recommendation_basis, "full_fleet_deployed");
+    assert_eq!(resp.recommended_allocation.assignments.len(), 5);
+}
+
+#[test]
+fn saturated_fleet_reports_unplaced_units() {
+    // Regions cap at 3 + 3 units: 14 vehicles cannot all be stationed.
+    let instance = tiny_with_fleet(10, 4);
+    let req = request(json!({ "p_max": 20 }));
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(resp.recommendation_basis, "coverage_saturated");
+    assert_eq!(resp.recommended_allocation.assignments.len(), 6);
+    assert_eq!(resp.recommended_p, 6);
+    assert_eq!(meta_u32(&resp, "deployable_units"), 14);
+    assert_eq!(meta_u32(&resp, "unplaced_units"), 8);
+    assert!(
+        resp.meta.extra["unplaced_reason"]
+            .as_str()
+            .unwrap()
+            .contains("caps")
+    );
+    assert!(
+        resp.summary_banner
+            .starts_with("Deploying 6 of 14 available units")
+    );
+    assert_no_useful_unit_left(&instance, &req, &resp);
+
+    // Tactical units restricted to the pair-only pocket: a lone one stays home.
+    let mut instance = tiny_with_fleet(2, 1);
+    for pb in &mut instance.base_points[..2] {
+        pb.allowed_unit_types = vec!["StandardPatrol".into()];
+    }
+    let req = request(json!({ "p_max": 10 }));
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(resp.recommendation_basis, "coverage_saturated");
+    assert_eq!(count_type(&resp, "StandardPatrol"), 2);
+    assert_eq!(count_type(&resp, "TacticalUnit"), 0);
+    assert_eq!(meta_u32(&resp, "unplaced_units"), 1);
+    assert!(
+        resp.meta.extra["unplaced_reason"]
+            .as_str()
+            .unwrap()
+            .contains("pairing")
+    );
+    // With the pair complete it goes into the pocket.
+    instance.unit_catalog[1].available_units = Some(2);
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(resp.recommendation_basis, "full_fleet_deployed");
+    assert_eq!(count_type(&resp, "TacticalUnit"), 2);
+    assert!(
+        resp.recommended_allocation
+            .assignments
+            .iter()
+            .all(|a| a.unit_type != "TacticalUnit" || a.pb_id == 3)
+    );
+}
+
+#[test]
+fn p_max_and_request_pool_bound_the_instance_fleet() {
+    let instance = tiny_with_fleet(3, 2);
+    let req = request(json!({ "p_max": 2 }));
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(resp.recommended_allocation.assignments.len(), 2);
+    assert_eq!(resp.recommended_p, 2);
+    assert_eq!(resp.recommendation_basis, "full_fleet_deployed");
+    assert_eq!(meta_u32(&resp, "deployable_units"), 2);
+
+    let req = request(json!({ "p_max": 10, "fleet_pool": { "StandardPatrol": 1 } }));
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(resp.recommended_allocation.assignments.len(), 1);
+    assert_eq!(count_type(&resp, "StandardPatrol"), 1);
+    assert_eq!(resp.meta.extra["composition"], "fleet_pool");
+    assert_eq!(
+        resp.meta.extra["fleet_pool_used"],
+        json!({ "StandardPatrol": 1, "TacticalUnit": 0 })
+    );
+    assert_eq!(resp.recommendation_basis, "full_fleet_deployed");
+
+    // Busy units come out of their type's count.
+    let busy = json!([{ "unit_id": "B-1", "unit_type": "StandardPatrol", "incident_cell_id": 0, "release_eta_min": 5.0 }]);
+    let req = request(json!({ "p_max": 10, "busy_units": busy }));
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(count_type(&resp, "StandardPatrol"), 2);
+    assert_eq!(meta_u32(&resp, "deployable_units"), 4);
+    assert_eq!(resp.recommended_p, 5);
+    let mut none_left = instance.clone();
+    none_left.unit_catalog[0].available_units = Some(0);
+    let err = plan(&none_left, &req).unwrap_err();
+    assert!(matches!(err, SolveError::FleetPoolExceeded(_)));
+
+    // Counts on some types only: the others count as 0, loudly.
+    let mut partial = instance.clone();
+    partial.unit_catalog[1].available_units = None;
+    let req = request(json!({ "p_max": 10 }));
+    let resp = plan(&partial, &req).unwrap();
+    check_response(&partial, &req, &resp);
+    assert_eq!(count_type(&resp, "TacticalUnit"), 0);
+    assert_eq!(resp.recommended_allocation.assignments.len(), 3);
+    assert!(
+        warnings(&resp)
+            .iter()
+            .any(|w| w.contains("TacticalUnit") && w.contains("0 available"))
+    );
+}
+
+#[test]
+fn legacy_instance_without_counts_warns_and_uses_p_max() {
+    let instance = small();
+    assert!(
+        instance
+            .unit_catalog
+            .iter()
+            .all(|u| u.available_units.is_none())
+    );
+    let req = request(json!({ "p_max": 20 }));
+    let resp = plan(instance, &req).unwrap();
+    check_response(instance, &req, &resp);
+    assert!(
+        warnings(&resp)
+            .iter()
+            .any(|w| w.contains("declares no fleet counts"))
+    );
+    assert_eq!(resp.meta.extra["composition"], "default_roster_70_20_10");
+    assert_eq!(meta_u32(&resp, "deployable_units"), 20);
+    assert_eq!(
+        resp.meta.extra["fleet_pool_used"]["StandardPatrol"],
+        Value::Null
+    );
+    assert_eq!(resp.recommendation_basis, "full_fleet_deployed");
+    assert_eq!(resp.recommended_p, 20);
+    assert_eq!(resp.recommended_allocation.assignments.len(), 20);
+    assert!(resp.elbow_p <= 20);
+
+    // Round trip: the optional field survives and legacy artefacts omit it.
+    let text = serde_json::to_string(instance).unwrap();
+    assert!(!text.contains("available_units"));
+    let with = small_with_fleet(&SMALL_FLEET);
+    let back: Instance = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+    assert_eq!(back, with);
+    assert_eq!(
+        back.unit_catalog
+            .iter()
+            .filter_map(|u| u.available_units)
+            .sum::<u32>(),
+        20
+    );
+}
+
+#[test]
+fn small_instance_deploys_every_useful_vehicle() {
+    let instance = small_with_fleet(&SMALL_FLEET);
+    for preset in Preset::ALL {
+        for algo in ["greedy", "swap", "ils"] {
+            let req = request(json!({
+                "preset": preset.as_str(),
+                "p_max": 20,
+                "solver": { "algo": algo, "budget_ms": 20, "seed": 3 }
+            }));
+            let resp = plan(&instance, &req).unwrap();
+            check_response(&instance, &req, &resp);
+            let deployable = meta_u32(&resp, "deployable_units");
+            assert_eq!(deployable, 20);
+            let placed = resp.recommended_allocation.assignments.len() as u32;
+            if placed < deployable {
+                assert_eq!(resp.recommendation_basis, "coverage_saturated");
+            }
+            assert_no_useful_unit_left(&instance, &req, &resp);
+            for (ty, n) in SMALL_FLEET {
+                assert!(count_type(&resp, ty) <= n);
+            }
+        }
+    }
+    // Plenty of demand left on this instance: the whole fleet goes out.
+    let req = request(json!({ "p_max": 20 }));
+    let resp = plan(&instance, &req).unwrap();
+    assert_eq!(resp.recommended_allocation.assignments.len(), 20);
+    assert_eq!(resp.recommendation_basis, "full_fleet_deployed");
+    assert!(resp.elbow_p <= resp.recommended_p);
+
+    // A fleet larger than p_max deploys exactly p_max; a smaller one, itself.
+    let req = request(json!({ "p_max": 9 }));
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(resp.recommended_allocation.assignments.len(), 9);
+    let req = request(json!({ "p_max": 30 }));
+    let resp = plan(&instance, &req).unwrap();
+    check_response(&instance, &req, &resp);
+    assert_eq!(meta_u32(&resp, "deployable_units"), 20);
+    assert_eq!(resp.sizing_curve.len(), 30);
+    assert_no_useful_unit_left(&instance, &req, &resp);
+}
+
+#[test]
+fn instance_fleet_plan_is_deterministic() {
+    let instance = small_with_fleet(&SMALL_FLEET);
+    for algo in ["greedy", "ils"] {
+        let req = request(
+            json!({ "p_max": 20, "solver": { "algo": algo, "seed": 42, "budget_ms": 20 } }),
+        );
+        let a = strip_elapsed(plan(&instance, &req).unwrap());
+        let b = strip_elapsed(plan(&instance, &req).unwrap());
+        assert_eq!(a, b);
+        assert_eq!(
+            serde_json::to_string(&a).unwrap(),
+            serde_json::to_string(&b).unwrap()
+        );
+    }
 }
 
 /// Benchmark report, not an assertion suite:

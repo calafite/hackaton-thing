@@ -112,6 +112,18 @@ UNIT_CATALOG: list[dict] = [
     },
 ]
 
+# Vehicles that exist per unit type (emitted as unit_catalog[].available_units).
+# ASSUMED planning figures (70/20/10 mix) — replace with the real shift roster.
+FLEET_COUNTS: dict[str, int] = {"StandardPatrol": 84, "MotoPatrol": 24, "TacticalUnit": 12}
+FLEET_COUNTS_SMALL: dict[str, int] = {"StandardPatrol": 14, "MotoPatrol": 4, "TacticalUnit": 2}
+
+
+def unit_catalog(fleet: dict[str, int] | None = None) -> list[dict]:
+    """Catalog with per-type fleet counts; types missing from `fleet` get 0."""
+    fleet = FLEET_COUNTS if fleet is None else fleet
+    return [{**u, "available_units": int(fleet.get(u["unit_type"], 0))} for u in UNIT_CATALOG]
+
+
 # Fallback routing (no OSM graph): haversine_km * CIRCULARITY / speed.
 CIRCULARITY = 1.3
 CAR_SPEED_KMH = 30.0

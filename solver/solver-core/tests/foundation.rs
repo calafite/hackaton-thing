@@ -42,6 +42,7 @@ fn unit(
         t_cutoff_min: cutoff,
         allowed_zone_tiers: tiers.to_vec(),
         high_risk_min_paired: pair,
+        available_units: None,
     }
 }
 

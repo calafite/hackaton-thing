@@ -54,6 +54,9 @@ pub struct UnitSpec {
     pub allowed_zone_tiers: Vec<ZoneTier>,
     /// Required-but-nullable in the schema, so always serialised.
     pub high_risk_min_paired: Option<u32>,
+    /// Vehicles of this type the operator owns; absent on legacy instances.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_units: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

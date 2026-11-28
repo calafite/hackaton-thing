@@ -321,6 +321,7 @@ fn unit_spec(name: &str, tiers: &[ZoneTier], pair: Option<u32>) -> UnitSpec {
         t_cutoff_min: 12.0,
         allowed_zone_tiers: tiers.to_vec(),
         high_risk_min_paired: pair,
+        available_units: None,
     }
 }
 

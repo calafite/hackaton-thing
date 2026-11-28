@@ -6,19 +6,23 @@ use std::time::Instant;
 use serde_json::{Map, Value, json};
 
 use crate::error::SolveError;
+use crate::eval::State;
 use crate::eval::{Limits, Metrics, Objective, validate};
 use crate::model::{
     Assignment, Instance, PlanMeta, PlanRequest, PlanResponse, RecommendedAllocation, RegionStats,
     SCHEMA_VERSION, SizingPoint,
 };
 use crate::problem::{Problem, T_PEN};
-use crate::solvers::{Algo, Budget, DEFAULT_BUDGET_MS, sweep};
+use crate::solvers::{Algo, Budget, COV_EPS, DEFAULT_BUDGET_MS, sweep};
 
-pub const BASIS_SLA: &str = "sla_target_met";
-pub const BASIS_ELBOW: &str = "diminishing_returns_elbow";
+/// Every deployable unit is placed.
+pub const BASIS_FULL_FLEET: &str = "full_fleet_deployed";
+/// Units remain because no feasible placement adds coverage (saturation,
+/// doctrine / site / region caps, or an incomplete tactical pair).
+pub const BASIS_SATURATED: &str = "coverage_saturated";
 
-/// Default composition schedule when the request has no `fleet_pool`
-/// (specs/04 §2 baseline roster 70 / 20 / 10): with `a` deployable units a
+/// Composition schedule for legacy instances: neither a request `fleet_pool`
+/// nor `unit_catalog[].available_units` (specs/04 §2 baseline roster 70 / 20 / 10): with `a` deployable units a
 /// listed type may field at most `ceil(share * a)`; unlisted types are
 /// uncapped. Without it the strongest unit type would fill the whole fleet.
 pub const DEFAULT_ROSTER_SHARES: [(&str, f64); 2] = [("MotoPatrol", 0.20), ("TacticalUnit", 0.10)];
@@ -39,8 +43,65 @@ fn override_f64(request: &PlanRequest, key: &str) -> Result<Option<f64>, SolveEr
     }
 }
 
-/// Computes the sizing curve `P = max(1, P_busy) ..= p_max`, the recommended
-/// `P*` and its allocation. `instance` is the resolved artefact (the API layer
+/// Why units of `limits` stay off the street in `st` (which holds every
+/// placement the solver found useful).
+fn unplaced_reason(st: &State, limits: &Limits) -> String {
+    let problem = st.problem();
+    let mut st = st.clone();
+    let mut parts = Vec::new();
+    for (t, u) in problem.unit_types.iter().enumerate() {
+        let left = limits.pool[t].saturating_sub(st.type_count(t));
+        if left == 0 {
+            continue;
+        }
+        let roomy = Limits {
+            budget: u32::MAX,
+            pool: vec![u32::MAX; problem.n_unit_types()],
+        };
+        let (mut feasible, mut useful, mut needs_pair) = (false, false, false);
+        for pb in 0..problem.n_pbs() {
+            if !problem.is_allowed(pb, t) {
+                continue;
+            }
+            let g = st.group_size(pb, t);
+            if st.can_add(pb, t, g, limits) {
+                feasible = true;
+                useful |= st.eval_add_cov(pb, t, g).1 > COV_EPS;
+            } else if st.can_add(pb, t, g, &roomy) {
+                needs_pair = true;
+            }
+        }
+        if useful {
+            parts.push(format!(
+                "{} could still add coverage but the search did not place it",
+                u.name
+            ));
+        } else if feasible {
+            parts.push(format!(
+                "no remaining {} placement adds coverage (reachable demand is saturated)",
+                u.name
+            ));
+        } else if needs_pair {
+            parts.push(format!(
+                "the remaining {} cannot form the group required by tactical pairing",
+                u.name
+            ));
+        } else {
+            parts.push(format!(
+                "doctrine, site or region caps block every remaining {} placement",
+                u.name
+            ));
+        }
+    }
+    if parts.is_empty() {
+        "no feasible placement remains".into()
+    } else {
+        parts.join("; ")
+    }
+}
+
+/// Computes the sizing curve `P = max(1, P_busy) ..= p_max` and the
+/// recommended allocation, which deploys every unit that still adds coverage. `instance` is the resolved artefact (the API layer
 /// resolves `instance_ref` / inline `instance`). Deterministic given
 /// `(instance, request)` including `request.solver.seed`.
 pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, SolveError> {
@@ -98,7 +159,7 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
     let p_busy = p_busy as u32;
 
     const UNCAPPED: u32 = u32::MAX / 2;
-    let mut pool = vec![UNCAPPED; n_types];
+    let mut warnings = problem.warnings.clone();
     let roster: Vec<Option<f64>> = problem
         .unit_types
         .iter()
@@ -109,26 +170,72 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
                 .map(|&(_, share)| share)
         })
         .collect();
-    // The roster only makes sense when some type is left to absorb the rest.
-    let use_roster = request.fleet_pool.is_none()
-        && roster.iter().any(Option::is_some)
-        && roster.iter().any(Option::is_none);
-    if let Some(fleet_pool) = &request.fleet_pool {
-        pool = vec![0; n_types];
+    let instance_counts = problem
+        .unit_types
+        .iter()
+        .any(|u| u.available_units.is_some());
+    // Fleet resolution: request pool > instance counts > legacy default roster.
+    let (pool_total, composition): (Option<Vec<u32>>, &str) = if let Some(fleet_pool) =
+        &request.fleet_pool
+    {
+        let mut pool = vec![0; n_types];
         for (name, &n) in fleet_pool {
             let t = problem.unit_type_index(name).ok_or_else(|| {
                 SolveError::InvalidRequest(format!("fleet_pool has unknown unit_type '{name}'"))
             })?;
             pool[t] = n;
         }
+        (Some(pool), "fleet_pool")
+    } else if instance_counts {
+        let missing: Vec<&str> = problem
+            .unit_types
+            .iter()
+            .filter(|u| u.available_units.is_none())
+            .map(|u| u.name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            warnings.push(format!(
+                    "unit_catalog declares available_units for some types only; treating {} as 0 available",
+                    missing.join(", ")
+                ));
+        }
+        let pool = problem
+            .unit_types
+            .iter()
+            .map(|u| u.available_units.unwrap_or(0))
+            .collect();
+        (Some(pool), "instance_available_units")
+    } else {
+        // The roster only makes sense when some type is left to absorb the rest.
+        let use_roster = roster.iter().any(Option::is_some) && roster.iter().any(Option::is_none);
+        warnings.push(format!(
+                "instance declares no fleet counts (unit_catalog[].available_units) and the request has no fleet_pool: p_max is the only fleet limit{}",
+                if use_roster {
+                    ", composition follows the default 70/20/10 roster"
+                } else {
+                    ""
+                }
+            ));
+        (
+            None,
+            if use_roster {
+                "default_roster_70_20_10"
+            } else {
+                "unconstrained"
+            },
+        )
+    };
+    let use_roster = composition == "default_roster_70_20_10";
+    let mut pool = vec![UNCAPPED; n_types];
+    if let Some(total) = &pool_total {
         for t in 0..n_types {
-            if busy_by_type[t] > pool[t] {
+            if busy_by_type[t] > total[t] {
                 return Err(SolveError::FleetPoolExceeded(format!(
-                    "{} busy '{}' units exceed fleet_pool = {}",
-                    busy_by_type[t], problem.unit_types[t].name, pool[t]
+                    "{} busy '{}' units exceed the {} available",
+                    busy_by_type[t], problem.unit_types[t].name, total[t]
                 )));
             }
-            pool[t] -= busy_by_type[t];
+            pool[t] = total[t] - busy_by_type[t];
         }
     }
 
@@ -142,17 +249,55 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
             .collect()
     };
     let max_avail = p_max - p_busy;
+    let deployable = if pool_total.is_some() {
+        let sum: u64 = pool.iter().map(|&n| u64::from(n)).sum();
+        sum.min(u64::from(max_avail)) as u32
+    } else {
+        max_avail
+    };
     let mut budget = Budget::from_ms(budget_ms);
     let result = sweep(
         &problem,
         obj,
         &pool_at,
-        max_avail,
+        deployable,
         algo,
         seed as u64,
         &mut budget,
     );
-    let metrics: Vec<Metrics> = result.states.iter().map(|s| s.metrics()).collect();
+
+    // Deploy everything useful: the smallest size reaching the largest number
+    // of placed units. Later sizes add no unit, only polish, so the frontier
+    // is flat from there on and reuses the most polished such allocation.
+    let most_placed = result.states[deployable as usize].total();
+    let rec_avail = (0..=deployable)
+        .find(|&a| result.states[a as usize].total() == most_placed)
+        .unwrap_or(deployable);
+    let rec_limits = Limits {
+        budget: rec_avail,
+        pool: pool_at(rec_avail),
+    };
+    let final_idx = if validate(
+        &problem,
+        &result.states[deployable as usize].placements(),
+        &rec_limits,
+    )
+    .is_ok()
+    {
+        deployable
+    } else {
+        rec_avail
+    };
+    let state_idx = |a: u32| -> usize {
+        if a >= rec_avail {
+            final_idx as usize
+        } else {
+            a as usize
+        }
+    };
+    let metrics: Vec<Metrics> = (0..=max_avail)
+        .map(|a| result.states[state_idx(a)].metrics())
+        .collect();
 
     // Curve over P = p_start..=p_max; `metrics[a]` is indexed by available units.
     let p_start = p_busy.max(1);
@@ -184,24 +329,29 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
             (pct_at(q) - pct_at(p)) / f64::from(q - p) < params.elbow_min_marginal_gain_pct
         })
         .unwrap_or(p_max);
-    let sla_p = curve.iter().find(|pt| pt.sla_met).map(|pt| pt.p);
-    let (recommended_p, basis) = match sla_p {
-        Some(p) => (p, BASIS_SLA),
-        None => (elbow_p, BASIS_ELBOW),
-    };
+    let min_p_meeting_sla = curve.iter().find(|pt| pt.sla_met).map(|pt| pt.p);
 
-    let rec_avail = recommended_p - p_busy;
-    let rec_state = &result.states[rec_avail as usize];
+    let rec_state = &result.states[state_idx(rec_avail)];
     let rec = &metrics[rec_avail as usize];
     let placements = rec_state.placements();
-    validate(
-        &problem,
-        &placements,
-        &Limits {
-            budget: rec_avail,
-            pool: pool_at(rec_avail),
-        },
-    )?;
+    validate(&problem, &placements, &rec_limits)?;
+    let placed = rec_state.total();
+    let recommended_p = (p_busy + rec_avail).max(p_start);
+    let unplaced = deployable - placed;
+    let basis = if unplaced == 0 {
+        BASIS_FULL_FLEET
+    } else {
+        BASIS_SATURATED
+    };
+    let unplaced_reason = (unplaced > 0).then(|| {
+        unplaced_reason(
+            rec_state,
+            &Limits {
+                budget: deployable,
+                pool: pool_at(deployable),
+            },
+        )
+    });
 
     let busy_ids: HashSet<&str> = request
         .busy_units
@@ -243,37 +393,50 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
         })
         .collect();
 
-    let placed = rec_state.total();
-    let mut banner = format!(
-        "Recommended fleet for this shift: {recommended_p} units ({placed} available at Base Points + {p_busy} pre-committed busy); covers {:.1}% of weighted risk at {:.1} min mean response time",
+    let composition_text = problem
+        .unit_types
+        .iter()
+        .enumerate()
+        .map(|(t, u)| format!("{} {}", rec_state.type_count(t), u.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut banner = if unplaced == 0 {
+        format!("Deploying all {placed} available units ({composition_text})")
+    } else {
+        format!("Deploying {placed} of {deployable} available units ({composition_text})")
+    };
+    if p_busy > 0 {
+        banner.push_str(&format!(" plus {p_busy} busy on incidents"));
+    }
+    banner.push_str(&format!(
+        ": covers {:.1}% of weighted risk at {:.1} min mean response.",
         100.0 * rec.coverage,
         rec.mean_response_min
-    );
-    if basis == BASIS_SLA {
+    ));
+    if let Some(reason) = &unplaced_reason {
+        banner.push_str(&format!(" {unplaced} unit(s) stay in reserve: {reason}."));
+    }
+    let rec_sla_met = curve
+        .iter()
+        .find(|pt| pt.p == recommended_p)
+        .is_some_and(|pt| pt.sla_met);
+    if rec_sla_met {
         banner.push_str(&format!(
-            "; smallest fleet meeting the SLA (>= {:.1}% coverage, <= {:.1} min, regional floors met)",
+            " SLA met (>= {:.1}% coverage, <= {:.1} min, regional floors).",
             params.sla_min_coverage_pct, params.sla_max_mean_response_min
         ));
-        if elbow_p != recommended_p {
-            banner.push_str(&format!(
-                "; diminishing returns start at {elbow_p} units (< {:.1}% per additional unit)",
-                params.elbow_min_marginal_gain_pct
-            ));
-        }
     } else {
         let regions_short = rec.region_floor_met.iter().filter(|&&ok| !ok).count();
         banner.push_str(&format!(
-            "; SLA (>= {:.1}% coverage, <= {:.1} min, regional floors) is not reachable within p_max = {p_max} ({regions_short} region(s) below floor); above {recommended_p} units marginal gain drops below {:.1}% per additional unit",
-            params.sla_min_coverage_pct,
-            params.sla_max_mean_response_min,
-            params.elbow_min_marginal_gain_pct
+            " SLA not met ({regions_short} region(s) below floor; target >= {:.1}% coverage, <= {:.1} min).",
+            params.sla_min_coverage_pct, params.sla_max_mean_response_min
         ));
     }
-    banner.push('.');
+    banner.push_str(&format!(" Diminishing returns start at {elbow_p} units."));
 
     let mut extra = Map::new();
     extra.insert("instance_id".into(), json!(problem.instance_id));
-    extra.insert("warnings".into(), json!(problem.warnings));
+    extra.insert("warnings".into(), json!(warnings));
     extra.insert("objective".into(), json!(rec.objective));
     extra.insert(
         "objective_weights".into(),
@@ -285,16 +448,28 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
             "t_pen_min": T_PEN,
         }),
     );
-    extra.insert(
-        "composition".into(),
-        json!(if request.fleet_pool.is_some() {
-            "fleet_pool"
-        } else if use_roster {
-            "default_roster_70_20_10"
-        } else {
-            "unconstrained"
-        }),
-    );
+    extra.insert("composition".into(), json!(composition));
+    extra.insert("min_p_meeting_sla".into(), json!(min_p_meeting_sla));
+    extra.insert("deployable_units".into(), json!(deployable));
+    let mut pool_used = Map::new();
+    for (t, u) in problem.unit_types.iter().enumerate() {
+        // `null` = no per-type limit (legacy instance without fleet counts).
+        pool_used.insert(
+            u.name.clone(),
+            match &pool_total {
+                Some(total) => json!(total[t]),
+                None => match roster[t] {
+                    Some(_) if use_roster => json!(pool_at(deployable)[t]),
+                    _ => Value::Null,
+                },
+            },
+        );
+    }
+    extra.insert("fleet_pool_used".into(), Value::Object(pool_used));
+    extra.insert("unplaced_units".into(), json!(unplaced));
+    if let Some(reason) = &unplaced_reason {
+        extra.insert("unplaced_reason".into(), json!(reason));
+    }
     extra.insert("p_busy".into(), json!(p_busy));
     extra.insert("placed_units".into(), json!(placed));
     extra.insert("unit_counts".into(), Value::Object(unit_counts));

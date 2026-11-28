@@ -105,7 +105,7 @@ def generate(seed: int = 1, n_cells: int = 120, n_pbs: int = 48) -> dict:
             {
                 "pb_id": j,
                 "external_id": f"syn_pb_{j}",
-                "name": None,
+                "name": f"syn_pb_{j}",
                 "lat": round(lat, 6),
                 "lon": round(lon, 6),
                 "region_id": "center",
@@ -169,7 +169,7 @@ def generate(seed: int = 1, n_cells: int = 120, n_pbs: int = 48) -> dict:
             "routing": "haversine_circuity",
             "notes": ["synthetic fallback instance — no real data"],
         },
-        "unit_catalog": config.UNIT_CATALOG,
+        "unit_catalog": config.unit_catalog(config.FLEET_COUNTS_SMALL),
         "regions": regions,
         "microzones": microzones,
         "base_points": base_points,

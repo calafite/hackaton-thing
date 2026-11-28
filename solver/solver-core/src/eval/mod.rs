@@ -15,9 +15,10 @@ use crate::problem::{Problem, T_PEN};
 
 /// Default weight of the normalised p-median (mean response) term.
 pub const PMEDIAN_WEIGHT: f64 = 0.15;
-/// Default per-unit-cost penalty (specs/04 §3 `mu_cost`): small enough never to
-/// outweigh a useful unit, large enough to break ties toward cheaper types.
-pub const MU_COST: f64 = 0.004;
+/// Default per-unit-cost penalty (specs/04 §3 `mu_cost`). Zero: the fleet
+/// already exists, so cost must not discourage deploying it; still
+/// overridable per request.
+pub const MU_COST: f64 = 0.0;
 const FLOOR_EPS: f64 = 1e-12;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -425,6 +426,11 @@ impl<'a> State<'a> {
     /// Objective value after hypothetically adding `g` units of `t` at `pb`;
     /// O(edges of (t, pb) + regions), state unchanged.
     pub fn eval_add(&mut self, pb: usize, t: usize, g: u32) -> f64 {
+        self.eval_add_cov(pb, t, g).0
+    }
+
+    /// `eval_add` plus the demand-weighted coverage fraction the insertion gains.
+    pub fn eval_add_cov(&mut self, pb: usize, t: usize, g: u32) -> (f64, f64) {
         let p = self.problem;
         let edges = p.coverage(t, pb);
         let mut dresp = 0.0;
@@ -438,6 +444,7 @@ impl<'a> State<'a> {
             }
         }
         self.work += edges.len() as u64 + self.scratch.len() as u64;
+        let cov_gain = self.scratch.iter().sum::<f64>() / p.total_demand;
         let f = score(
             p,
             &self.obj,
@@ -447,7 +454,7 @@ impl<'a> State<'a> {
         )
         .objective;
         self.scratch.fill(0.0);
-        f
+        (f, cov_gain)
     }
 
     pub fn add(&mut self, pb: usize, t: usize, g: u32) {

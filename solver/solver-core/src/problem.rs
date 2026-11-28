@@ -44,6 +44,8 @@ pub struct UnitTypeInfo {
     /// Indexed by `ZoneTier::index()`.
     pub allowed_tiers: [bool; ZoneTier::COUNT],
     pub high_risk_min_paired: Option<u32>,
+    /// Fleet count declared by the instance (`None` = not declared).
+    pub available_units: Option<u32>,
     pub uses_moto_time: bool,
 }
 
@@ -203,6 +205,7 @@ impl Problem {
                 t_cutoff_min: u.t_cutoff_min,
                 allowed_tiers,
                 high_risk_min_paired: u.high_risk_min_paired,
+                available_units: u.available_units,
                 uses_moto_time: u.unit_type == MOTO_UNIT_TYPE,
             });
         }

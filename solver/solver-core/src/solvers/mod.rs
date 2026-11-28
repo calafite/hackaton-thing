@@ -20,6 +20,8 @@ use crate::problem::Problem;
 pub const WORK_PER_MS: u64 = 250_000;
 pub const DEFAULT_BUDGET_MS: u64 = 200;
 const EPS: f64 = 1e-10;
+/// Minimum coverage-fraction gain for an insertion to count as useful.
+pub const COV_EPS: f64 = 1e-9;
 const MAX_LS_PASSES: usize = 50;
 const ILS_MAX_ITERS: usize = 24;
 const ILS_MAX_STALE: usize = 8;
@@ -108,8 +110,11 @@ impl Budget {
     }
 }
 
-/// Best feasible atomic insertion by objective gain per unit:
-/// `(pb, t, group, objective_after)`. Ties keep the lowest `(pb, t)`.
+/// Best feasible atomic insertion that gains coverage (`> COV_EPS`):
+/// `(pb, t, group, objective_after)`. Ranked by objective gain per unit; when
+/// no such insertion improves the objective the one with the largest coverage
+/// gain per unit is taken instead, so a useful unit is never refused because
+/// of the cost, equity or p-median terms. Ties keep the lowest `(pb, t)`.
 pub fn best_add(st: &mut State, limits: &Limits) -> Option<(usize, usize, u32, f64)> {
     best_group_add(st, limits, 1)
 }
@@ -124,25 +129,35 @@ pub fn best_group_add(
     let f0 = st.objective();
     let mut best = None;
     let mut best_rate = f64::NEG_INFINITY;
+    let mut best_cov = None;
+    let mut best_cov_rate = f64::NEG_INFINITY;
     for pb in 0..problem.n_pbs() {
         for &t in &problem.pb_allowed_types[pb] {
             let g = st.group_size(pb, t);
             if g < min_group || !st.can_add(pb, t, g, limits) {
                 continue;
             }
-            let f = st.eval_add(pb, t, g);
+            let (f, cov_gain) = st.eval_add_cov(pb, t, g);
+            if cov_gain <= COV_EPS {
+                continue;
+            }
             let rate = (f - f0) / g as f64;
             if rate > best_rate {
                 best_rate = rate;
                 best = Some((pb, t, g, f));
             }
+            let cov_rate = cov_gain / g as f64;
+            if cov_rate > best_cov_rate {
+                best_cov_rate = cov_rate;
+                best_cov = Some((pb, t, g, f));
+            }
         }
     }
-    best
+    if best_rate > 0.0 { best } else { best_cov }
 }
 
 /// Greedy constructive: inserts the best group until `limits.budget` units
-/// are placed or nothing feasible remains.
+/// are placed or no feasible insertion gains coverage.
 pub fn greedy_fill(st: &mut State, limits: &Limits) {
     while st.total() < limits.budget {
         match best_add(st, limits) {
@@ -150,6 +165,11 @@ pub fn greedy_fill(st: &mut State, limits: &Limits) {
             None => break,
         }
     }
+}
+
+/// `a` beats `b`: more units on the street first, then the objective.
+fn better(a: &State, b: &State) -> bool {
+    a.total() > b.total() || (a.total() == b.total() && a.objective() > b.objective() + EPS)
 }
 
 /// Teitz-Bart vertex substitution: each placed group in turn is lifted and
@@ -214,7 +234,8 @@ pub fn local_search(st: &mut State, limits: &Limits, budget: &mut Budget) -> boo
 }
 
 /// Iterated local search: ruin 1..=3 random groups, greedy recreate, local
-/// search; accept strict improvements only. Returns the iterations run.
+/// search; accept strict improvements only and never with fewer units placed.
+/// Returns the iterations run.
 pub fn ils(st: &mut State, limits: &Limits, rng: &mut ChaCha8Rng, budget: &mut Budget) -> usize {
     let problem = st.problem();
     let has_groups = (0..problem.n_pbs()).any(|pb| {
@@ -333,10 +354,7 @@ pub fn sweep<'a>(
                 }
                 Algo::Ils => ils_iterations += ils(&mut c, &limits, &mut rng, budget),
             }
-            if cand
-                .as_ref()
-                .is_none_or(|best| c.objective() > best.objective() + EPS)
-            {
+            if cand.as_ref().is_none_or(|best| better(&c, best)) {
                 cand = Some(c);
             }
         }
@@ -344,13 +362,16 @@ pub fn sweep<'a>(
         if algo != Algo::Greedy {
             greedy_fill(&mut greedy_chain, &limits);
             greedy_chain.take_work();
-            if greedy_chain.objective() > cand.objective() + EPS {
+            if better(&greedy_chain, &cand) {
                 cand = greedy_chain.clone();
             }
         }
         if cand.coverage() < states[a as usize - 1].coverage() {
             cand = fallback;
         }
+        // Never leave a unit off the street while some placement gains coverage.
+        greedy_fill(&mut cand, &limits);
+        cand.take_work();
         states.push(cand);
     }
     budget.limit = max_work;
