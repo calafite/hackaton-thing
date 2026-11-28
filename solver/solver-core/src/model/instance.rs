@@ -49,6 +49,10 @@ pub struct Metadata {
     /// Window used when a request names neither `time_window` nor `hour_of_day`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_time_window: Option<String>,
+    /// Total fleet size at which the catalog's `tau_sla_min` / `t_cutoff_min`
+    /// apply (see `crate::reach`); absent = reach never scales.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_fleet_size: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

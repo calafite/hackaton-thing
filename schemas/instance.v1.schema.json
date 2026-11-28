@@ -33,6 +33,11 @@
         "data_source": { "type": "string" },
         "synthetic_fallback_used": { "type": "boolean" },
         "demand_epsilon_base": { "type": "number", "minimum": 0 },
+        "reference_fleet_size": {
+          "description": "Total fleet size at which the catalog's tau_sla_min / t_cutoff_min apply. The solver widens each vehicle's reach by sqrt(reference / fleet) when the fleet is smaller.",
+          "type": "integer",
+          "minimum": 1
+        },
         "default_time_window": { "type": ["string", "null"] }
       }
     },

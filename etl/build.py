@@ -182,6 +182,31 @@ def _regions_json(
     return out
 
 
+def stacking_capacity(
+    pbs: pd.DataFrame, pb_to_cell: pd.DataFrame, cells: pd.DataFrame
+) -> pd.DataFrame:
+    """Raise base-point max_units where the nearby demand is high.
+
+    Dense, high-crime surroundings may need several vehicles at one base point.
+    Local demand = sum of weighted_crimes x (0.5 + pop_density_norm) over cells
+    within config.STACK_RADIUS_MIN car minutes; its quantile picks the capacity.
+    Doctrinal capacities already set on the frame are never lowered.
+    """
+    weight = (cells["weighted_crimes"] * (0.5 + cells["pop_density_norm"])).set_axis(
+        cells["cell_id"]
+    )
+    near = pb_to_cell[pb_to_cell["car_minutes"] <= config.STACK_RADIUS_MIN]
+    local = near["cell_id"].map(weight).groupby(near["pb_id"]).sum()
+    local = pbs["pb_id"].map(local).fillna(0.0)
+    rank = local.rank(pct=True, method="max")
+    capacity = pd.Series(config.STACK_QUANTILES[-1][1], index=pbs.index)
+    for cut, units in reversed(config.STACK_QUANTILES):
+        capacity = capacity.where(rank > cut, units)
+    out = pbs.copy()
+    out["max_units"] = np.maximum(out["max_units"].astype(int), capacity.astype(int))
+    return out
+
+
 def assemble(
     cells: pd.DataFrame,
     pbs: pd.DataFrame,
@@ -190,6 +215,7 @@ def assemble(
     regions: gpd.GeoDataFrame | None,
     meta: dict,
 ) -> dict:
+    pbs = stacking_capacity(pbs, pb_to_cell, cells)
     return {
         "schema": 1,
         "metadata": meta,
@@ -301,6 +327,12 @@ def downsample(instance: dict, max_cells: int = 200, max_pbs: int = 80) -> dict:
     out = dict(instance)
     out["metadata"] = dict(instance["metadata"])
     out["metadata"]["instance_id"] += "-small"
+    if "reference_fleet_size" in out["metadata"]:
+        # Same vehicle density as the full city, on the share of cells kept.
+        share = len(sub) / max(len(instance["microzones"]), 1)
+        out["metadata"]["reference_fleet_size"] = max(
+            1, round(out["metadata"]["reference_fleet_size"] * share)
+        )
     out["unit_catalog"] = config.unit_catalog(config.FLEET_COUNTS_SMALL)
     out["regions"] = [r for r in instance["regions"] if r["region_id"] in set(sub["region_id"])]
     out["microzones"] = sub.to_dict("records")
@@ -320,4 +352,5 @@ def base_metadata(instance_id: str) -> dict:
         "data_source": "ssp_sp+dadoscrimesp",
         "synthetic_fallback_used": False,
         "demand_epsilon_base": config.DEMAND_EPSILON_BASE,
+        "reference_fleet_size": config.REFERENCE_FLEET_SIZE,
     }

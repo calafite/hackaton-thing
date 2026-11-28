@@ -6,6 +6,8 @@ export interface Metadata {
   data_source: string;
   synthetic_fallback_used: boolean;
   demand_epsilon_base: number;
+  reference_fleet_size?: number;
+  default_time_window?: string | null;
 }
 
 export interface UnitSpec {

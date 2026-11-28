@@ -117,7 +117,7 @@ def generate(seed: int = 1, n_cells: int = 120, n_pbs: int = 48) -> dict:
                     else ["StandardPatrol", "MotoPatrol", "TacticalUnit"]
                 ),
                 "min_paired_units": 2 if interior else 1,
-                "max_units": 2 if (near or interior) else 1,
+                "max_units": 2,
             }
         )
 
@@ -157,6 +157,12 @@ def generate(seed: int = 1, n_cells: int = 120, n_pbs: int = 48) -> dict:
                         }
                     )
 
+    # The schema needs a finite integer cap; use the non-binding bound (summed
+    # base-point capacity), as the real pipeline does.
+    for region in regions:
+        region["max_units"] = max(
+            1, sum(pb["max_units"] for pb in base_points if pb["region_id"] == region["region_id"])
+        )
     return {
         "schema": 1,
         "metadata": {
@@ -165,9 +171,7 @@ def generate(seed: int = 1, n_cells: int = 120, n_pbs: int = 48) -> dict:
             "data_source": "synthetic",
             "synthetic_fallback_used": True,
             "demand_epsilon_base": config.DEMAND_EPSILON_BASE,
-            "shift": "all",
-            "routing": "haversine_circuity",
-            "notes": ["synthetic fallback instance — no real data"],
+            "reference_fleet_size": 60,
         },
         "unit_catalog": config.unit_catalog(config.FLEET_COUNTS_SMALL),
         "regions": regions,

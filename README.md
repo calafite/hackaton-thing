@@ -67,9 +67,10 @@ onde o esforço policial é aplicado.
 - **O posicionamento muda os resultados no modelo.** Na instância de São
   Paulo (8.896 áreas, 800 pontos-base candidatos, 284.941 boletins de
   ocorrência sem duplicatas), posicionar uma frota suposta de 120 veículos
-  resulta em 87,1% de cobertura de risco modelada, com tempo médio de resposta
-  modelado de 2,8 minutos, e atende ao mínimo de todos os distritos a partir
-  de 112 veículos. Com 30 veículos, o mesmo modelo cobre 44%.
+  resulta em 71,7% de cobertura de risco modelada, com tempo médio de resposta
+  modelado de 2,8 minutos, e deixa 15 distritos abaixo do mínimo. Como essa
+  frota é muito menor que a de referência (3.000 veículos), o modelo dobra o
+  alcance de cada veículo, de cerca de 800 m para cerca de 1,6 km.
 - **Torna as escolhas visíveis.** Um comandante consegue ver o que um veículo
   a mais acrescenta, quais distritos ficam abaixo do mínimo e o que acontece
   quando unidades ficam indisponíveis.
@@ -94,6 +95,14 @@ medidos no mundo real.
   deixados para o operador.
 - **Frotas mistas com limites reais.** Cada tipo de veículo tem sua própria
   velocidade, alcance, regras de acesso e quantidade disponível.
+- **Alcance que depende do tamanho da frota.** Com menos veículos, cada um
+  patrulha uma área maior, ao custo de deslocamentos mais longos; com mais
+  veículos, cada um se concentra em uma área menor. O alcance é escalado por
+  `raiz(frota de referência / frota informada)`, limitado entre 0,5× e 2×.
+- **Mais de um veículo onde a demanda exige.** Em áreas densas e com muito
+  crime, um único veículo cobre uma parcela menor da demanda, então o solver
+  empilha veículos no mesmo ponto-base quando isso compensa. A capacidade de
+  cada ponto-base (2 a 4 veículos) acompanha a demanda ao redor.
 - **Equidade embutida.** Mínimos por distrito e um termo para o distrito pior
   atendido impedem que o plano otimize a média às custas da periferia.
 - **Usa a frota inteira.** Todo veículo disponível é posicionado enquanto
@@ -314,9 +323,15 @@ Se você mudar a porta do solver, mude também o destino do proxy em
 | `time_window` / `hour_of_day` | Seleciona uma janela de horário, se a instância as definir |
 | `solver` | `algo` (`greedy`, `swap`, `ils`), `seed`, `budget_ms` |
 
+Ajustes avançados em `overrides`: `workload_beta` (quanto a demanda alta reduz
+a cobertura de um veículo sozinho; `0` desliga), `reach_scale_min`,
+`reach_scale_max` e `reference_fleet_size` (frota em que vale o alcance do
+catálogo; substitui `metadata.reference_fleet_size` da instância).
+
 Os tamanhos de frota usados pelo pipeline de dados são definidos em
-`etl/config.py` (`FLEET_COUNTS`, `FLEET_COUNTS_SMALL`). São valores
-provisórios; substitua-os pelo efetivo real.
+`etl/config.py` (`FLEET_COUNTS`, `FLEET_COUNTS_SMALL`), assim como a frota de referência
+(`REFERENCE_FLEET_SIZE`) e o alcance de cada tipo de veículo (`UNIT_CATALOG`).
+São valores provisórios; substitua-os pelos dados reais.
 
 ---
 
