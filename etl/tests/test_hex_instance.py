@@ -35,3 +35,15 @@ def test_cells_without_road_are_dropped():
                                 pb_max_units=1, fleet_total=None)
     assert len(inst["microzones"]) == 2 and len(inst["base_points"]) == 1
     assert {e["car_minutes"] for e in inst["travel_pb_to_cell"]} == {10.0}
+
+
+def test_pb_to_pb_emits_both_directions_with_their_own_times():
+    hexes = _hexes()
+    hexes["pode_posicionar"] = True
+    t = np.array([[0.5, 4.0, 9.0], [20.0, 0.5, 6.0], [9.0, np.inf, 0.5]], dtype=np.float32)
+    inst = hex_instance.convert(hexes, t, np.array([True, True, True]), time_factor=1.0,
+                                pb_max_units=1, fleet_total=None)
+    ids = {b["external_id"]: b["pb_id"] for b in inst["base_points"]}
+    a, b, c = (ids[h] for h in hexes["h3"])
+    edges = {(e["from_pb_id"], e["to_pb_id"]): e["car_minutes"] for e in inst["travel_pb_to_pb"]}
+    assert edges == {(a, b): 4.0, (b, a): 20.0, (a, c): 9.0, (c, a): 9.0}

@@ -116,11 +116,16 @@ def convert(hexes: pd.DataFrame, t: np.ndarray, has_road: np.ndarray, *, time_fa
     near = np.argsort(pp, axis=1)[:, :config.PB_TO_PB_NEIGHBORS]
     src = np.repeat(np.arange(len(pb_rows)), near.shape[1])
     dst = near.ravel()
-    ok = pp[src, dst] <= config.PB_TO_PB_CAP_MIN
-    car, moto = minutes(pp[src[ok], dst[ok]])
+    # The solver mirrors a missing reverse edge, but OSM times are asymmetric:
+    # emit both directions of every kept pair with their own times.
+    keep = np.zeros(pp.shape, dtype=bool)
+    keep[src, dst] = pp[src, dst] <= config.PB_TO_PB_CAP_MIN
+    keep = (keep | keep.T) & np.isfinite(pp) & np.isfinite(pp.T)
+    src, dst = np.nonzero(keep)
+    car, moto = minutes(pp[src, dst])
     pb_to_pb = [
         {"from_pb_id": int(a), "to_pb_id": int(b), "car_minutes": c, "moto_minutes": m}
-        for a, b, c, m in zip(src[ok], dst[ok], car, moto, strict=True)
+        for a, b, c, m in zip(src, dst, car, moto, strict=True)
     ]
 
     by_region = hexes.groupby("region_id")
