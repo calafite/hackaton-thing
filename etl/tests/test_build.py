@@ -74,3 +74,13 @@ def test_downsample_reindexes() -> None:
         assert t["pb_id"] in pb_ids and t["cell_id"] in cell_ids
     for t in small["travel_pb_to_pb"]:
         assert t["from_pb_id"] in pb_ids and t["to_pb_id"] in pb_ids
+
+
+def test_unit_catalog_declares_fleet_counts() -> None:
+    from etl import config
+
+    full = config.unit_catalog()
+    assert {u["unit_type"]: u["available_units"] for u in full} == config.FLEET_COUNTS
+    partial = config.unit_catalog({"MotoPatrol": 3})
+    assert [u["available_units"] for u in partial] == [0, 3, 0]
+    assert "available_units" not in config.UNIT_CATALOG[0]

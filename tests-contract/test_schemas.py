@@ -72,6 +72,7 @@ INSTANCE_EXAMPLE = {
             "t_cutoff_min": 12.0,
             "allowed_zone_tiers": ["RegularUrban"],
             "high_risk_min_paired": None,
+            "available_units": 14,
         },
         {
             "unit_type": "MotoPatrol",

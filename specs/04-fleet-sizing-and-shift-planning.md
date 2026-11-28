@@ -7,7 +7,7 @@ Traditional MCLP solvers require commanders to guess a fixed fleet size $P$ ahea
 1. **Sizing ($P^*$)**: *Given a target shift's expected demand surface and road-congestion regime, how many patrol units do we actually need on the street before additional cars hit diminishing returns—or what minimum fleet is required to meet our response SLA and district equity floors?*
 2. **Positioning ($x^*$)**: *Exactly which Base Points (*Pontos-Base*) should each unit occupy at shift roll-call?*
 
-Because PatrolOpt materializes the active shift window into a scalar `ResolvedProblem` in `< 1 ms` and eliminates multi-scenario matrices in favor of $O(|\mathcal{N}(j)|)$ scalar evaluations in Rust, `solver-core` solves the entire fleet-sizing frontier $P = \max(1, P_{\text{busy}}) \dots P_{\max}$ in **under $100\text{ ms}$** and combines two complementary sizing methodologies.
+Because Yama materializes the active shift window into a scalar `ResolvedProblem` in `< 1 ms` and eliminates multi-scenario matrices in favor of $O(|\mathcal{N}(j)|)$ scalar evaluations in Rust, `solver-core` solves the entire fleet-sizing frontier $P = \max(1, P_{\text{busy}}) \dots P_{\max}$ in **under $100\text{ ms}$** and combines two complementary sizing methodologies.
 
 ---
 
@@ -106,6 +106,12 @@ Given configured targets `(sla_min_coverage_pct, sla_max_response_min, elbow_min
      - Recommend $P^* = P_{\text{SLA}}^*$ with `recommendation_basis = "sla_target_met"` (and also annotate $P_{\text{elbow}}^*$ on the chart so commanders see both the minimum SLA fleet and the point of diminishing returns).
    - If $P_{\max}$ cannot reach the strict SLA target (e.g., tight budget, severe evening-rush congestion, or heavy `busy_units` commitment):
      - Recommend $P^* = P_{\text{elbow}}^*$ (capped at $P_{\max}$; or $P_{\max}$ with `0.0%` coverage if $P_{\text{busy}} = P_{\max}$) with `recommendation_basis = "diminishing_returns_elbow"` and `sla_met = false`, explicitly reporting the coverage/regional shortfall.
+
+4. **Deployment Policy — use the whole fleet (supersedes item 3 for the returned allocation)**:
+   The vehicles already exist, so the allocation deploys every deployable unit — $\min(P_{\max} - P_{\text{busy}}, \sum_k \text{available\_units}_k)$, with per-type counts from `unit_catalog[].available_units` or the request `fleet_pool` — as long as a feasible placement still adds demand-weighted coverage.
+   - `recommendation_basis = "full_fleet_deployed"`: every deployable unit is placed.
+   - `recommendation_basis = "coverage_saturated"`: units remain unplaced because no feasible placement adds coverage, or doctrine / site / region caps / pairing block it (`meta.unplaced_units`, `meta.unplaced_reason`).
+   - $P_{\text{elbow}}^*$ (`elbow_p`) and the smallest SLA-meeting fleet (`meta.min_p_meeting_sla`) stay on the response as sizing information, not as the deployment size.
 
 ### 5.3 Judge-Ready Explanation Payload
 `POST /plan` formats structured numbers alongside a concise human-readable summary string (referencing the active shift label when a `TimeWindow` is resolved) ready for UI callout cards, e.g.:

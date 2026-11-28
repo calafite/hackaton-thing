@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://patrolopt/schemas/rebalance_response.v1.schema.json",
+  "$id": "https://yama/schemas/rebalance_response.v1.schema.json",
   "title": "RebalanceResponse (schema v1)",
   "description": "Response payload for POST /rebalance matching specs/06-engine-api-and-ui-presets.md §3.3",
   "type": "object",

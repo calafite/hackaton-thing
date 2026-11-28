@@ -30,7 +30,7 @@ export const DEFAULT_FORM: SolverForm = {
 
 interface Props {
   form: SolverForm;
-  setForm: (f: SolverForm) => void;
+  setForm: (f: SolverForm | ((f: SolverForm) => SolverForm)) => void;
   instance: Instance | null;
   instanceName: string;
   instanceSource: string;
@@ -46,6 +46,8 @@ interface Props {
 }
 
 const EXAMPLES = ["instance.small.json", "instance.night.small.json"];
+
+const TYPE_LABEL: Record<string, string> = { StandardPatrol: "standard", MotoPatrol: "motorcycle", TacticalUnit: "tactical" };
 
 export function buildRequest(form: SolverForm, inst: Instance, instName: string): PlanRequest {
   const req: PlanRequest = {
@@ -91,7 +93,7 @@ export function LeftPanel(p: Props) {
 
   return (
     <aside className="panel left">
-      <h1 className="app-title">PatrolOpt</h1>
+      <h1 className="app-title">Yama</h1>
       <p className="subtitle">Plan patrols. Understand the trade-offs.</p>
 
       <section>
@@ -112,6 +114,7 @@ export function LeftPanel(p: Props) {
           <div className={`inst-card ${instCheck && !instCheck.ok ? "bad" : ""}`}>
             <b>{p.instanceName}</b>
             <div className="kv"><span>Small areas to protect</span><span>{p.instance.microzones.length.toLocaleString()}</span></div>
+            {p.instance.unit_catalog.some((u) => u.available_units != null) && <div className="kv"><span>Vehicles available</span><span>{p.instance.unit_catalog.map((u) => `${u.available_units ?? 0} ${TYPE_LABEL[u.unit_type] ?? u.unit_type}`).join(" · ")}</span></div>}
             <div className="kv"><span>Possible patrol locations</span><span>{p.instance.base_points.length.toLocaleString()}</span></div>
             <div className="kv"><span>Districts</span><span>{p.instance.regions.length}</span></div>
             <div className="kv"><span>Travel-time connections</span><span>{p.instance.travel_pb_to_cell.length.toLocaleString()}</span></div>
@@ -138,7 +141,7 @@ export function LeftPanel(p: Props) {
         <div className="row"><label>Available units (maximum)</label>
           <input type="number" min={1} max={200} value={form.pMax}
             onChange={(e) => setForm({ ...form, pMax: Math.max(1, +e.target.value || 1) })} /></div>
-        <p className="help">A unit is a patrol team or vehicle, not an individual officer. The planner may suggest using fewer than this limit.</p><details><summary>Advanced settings</summary><div className="row"><label>Repeatability seed</label>
+        <p className="help">A unit is a patrol team or vehicle, not an individual officer. Defaults to every vehicle your dataset declares. The planner uses all of them while they still add coverage.</p><details><summary>Advanced settings</summary><div className="row"><label>Repeatability seed</label>
           <input type="number" value={form.seed} onChange={(e) => setForm({ ...form, seed: +e.target.value || 0 })} /></div>
         <div className="row"><label>Search time (milliseconds)</label>
           <input type="number" min={1} value={form.budgetMs}
@@ -181,8 +184,12 @@ export function LeftPanel(p: Props) {
         <section className="results">
           <h2>3. What your plan means</h2>
           {p.plan.meta.algo.includes("local") && <p className="demo-notice">Browser demo result — useful for exploring the interface, not an operational recommendation from the Rust solver.</p>}
-          <div className="result-hero"><strong>{p.plan.recommended_p}</strong><span>units suggested for this shift</span></div>
-          <p className="help">{p.plan.recommendation_basis === "sla_target_met"
+          <div className="result-hero"><strong>{p.plan.recommended_p}</strong><span>{p.plan.recommendation_basis === "full_fleet_deployed" ? "units deployed — the whole available fleet" : p.plan.recommendation_basis === "coverage_saturated" ? "units deployed — more would not add coverage" : "units suggested for this shift"}</span></div>
+          <p className="help">{p.plan.recommendation_basis === "full_fleet_deployed"
+            ? `Every available vehicle is placed, because each one still covers demand that would otherwise be left open. ${rec?.sla_met ? "All service targets are met." : "Even so, not every service target is met."} Returns start to diminish at ${p.plan.elbow_p} units.`
+            : p.plan.recommendation_basis === "coverage_saturated"
+            ? "Some vehicles are left unplaced: no remaining location would add coverage, or the per-site and per-district limits and pairing rules block them."
+            : p.plan.recommendation_basis === "sla_target_met"
             ? "This is the smallest fleet in the tested plans that meets the coverage, response-time and district targets."
             : "The planner suggests stopping here because adding more units gives smaller coverage gains. This plan does not meet every service target; it is not proof of an optimal allocation."}</p>
           <div className="metric-card"><b>{rec?.pct_risk_covered.toFixed(1)}% modeled risk coverage</b><p>How much of the dataset’s weighted demand is covered by the response model. This is not the share of land covered or a prediction of crimes prevented.</p></div>
