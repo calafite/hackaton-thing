@@ -1,285 +1,245 @@
 # ARCHITECTURE.md
 
-Design document for the security-resource placement optimiser. Audience:
-contributors and hackathon judges who want the model, the algorithm choices,
-and why they were made. Companion to `AGENTS.md` (workflow/conventions).
+Design document for **PatrolOpt**, the security-resource sizing, placement, and
+dynamic redeployment optimiser. Audience: contributors and hackathon judges who
+want the mathematical model, the operational doctrine, the algorithm choices,
+and why they were made. Companion to [AGENTS.md](AGENTS.md) (workflow and
+conventions) and [specs/README.md](specs/README.md) (detailed module specs).
 
-## 1. Problem statement
+## 1. Problem statement & formal model
 
-Given historical crime data for a metropolitan region, choose the positions of
-`p` scarce security resources (patrol cars, foot officers, mobile posts) from a
-set of candidate stand locations, so that:
+Naive academic policing optimisers fail on what public-security practitioners
+recognize as the **"High-Risk Enclave Problem"**: optimizing over raw incident
+counts stacks patrol cars on extreme statistical outliers and dispatches
+isolated standard patrol cars into narrow alleys (*vielas*) or high-risk armed
+enclaves.
 
-1. covered crime demand is maximised (a demand node is covered if a resource
-   stands within response radius `S`);
-2. coverage is **equitable** across administrative regions — the motivating
-   observation is that current deployment leaves some districts over-policed
-   and others severely under-covered;
-3. all placement constraints are respected — units may only stand at eligible
-   sites (road-accessible, permitted parking, per-site capacity).
+PatrolOpt resolves this by strictly decoupling **Risk Demand** (where incidents
+and social exposure exist) from **Operational Feasibility & Doctrine** (where
+and how each unit class can safely operate), across two operational modes:
 
-This is the **Maximal Covering Location Problem** (MCLP, Church & ReVelle
-1974) — sometimes loosely called the "maximum coverage" or "maximum covering
-area" problem — specialised to police deployment, where it appears in the
-literature as the Police Patrol Area Covering model (PPAC, Curtin et al. 2010)
-and police vehicle location–allocation (Curtin et al.; Adler et al.).
+1. **Shift Planning & Fleet Sizing (`POST /plan`)**: Given a city demand
+   surface, road-network travel times, candidate Base Points (*Pontos-Base*),
+   and policing doctrine, compute the efficiency frontier across fleet sizes
+   $P = 1 \dots P_{\max}$, recommend the optimal shift fleet $P^*$ against SLA
+   and marginal-gain criteria, and output exact unit-to-Base-Point positions.
+2. **Dynamic Mid-Shift Redeployment (`POST /rebalance`)**: As live incidents
+   lock patrol units out of preventive coverage, recommend minimal, hysteresis-
+   controlled relocations of remaining available units to plug critical
+   coverage holes without causing citywide "ping-pong" movement.
 
-### Formal model (base MCLP)
+### Spatial sets & composite demand
+
+- **Demand microzones ($I$)**: Fine hexagonal H3 resolution-9 cells (~175 m
+  edge) partitioned into administrative regions $r \in R$ (SSP-SP *delegacia*
+  districts / PMESP battalion sectors).
+- **Composite Demand Index ($D_i \ge 0$)**: Dampens extreme incident outliers
+  via logarithmic scaling modulated by `[0, 1]`-normalised urban context:
+  $$D_i = \ln(1 + \text{WeightedCrimes}_i) \times \left(w_1 \widehat{\text{PopDensity}}_i + w_2 \widehat{\text{CirculationPOI}}_i + w_3 \widehat{\text{Vulnerability}}_i\right)$$
+- **Candidate Base Points ($J$)**: Actionable street-network stand positions
+  extracted from OpenStreetMap (intersections, arterials, enclave perimeter
+  access corridors, squares, bridge/viaduct/tunnel exits) — never arbitrary
+  hexagon centroids that may fall on rivers, rail yards, or steep hillsides.
+- **Road travel times ($t_{ij}$, $t_{jj'}$)**: Precomputed directional road
+  travel times via OSRM / OSM routing graphs (replacing straight-line distance).
+
+### Probabilistic saturation coverage & doctrine
+
+Unlike binary step-radius MCLP, PatrolOpt models diminishing marginal returns
+naturally via probabilistic coverage effectiveness $p_{ij, t} \in [0, 1]$ for
+unit type $t$ stationed at Base Point $j$ covering microzone $i$ (analogous to
+Daskin's 1983 MEXCLP, generalized to heterogeneous road travel times):
+
+$$C_i(x) = 1 - \prod_{u \in U_{\text{avail}}} \left(1 - p_{i, x_u, \text{type}(u)}\right), \qquad \text{UncoveredRisk}(x) = \sum_{i \in I} D_i \cdot (1 - C_i(x))$$
+
+Hard operational doctrine constraints govern feasible placements $x$:
+
+- **`ZoneTier` & `UnitType` compatibility**: Microzones and Base Points carry
+  `RegularUrban`, `RestrictedRoad` (*vielas*/high slope), or `HighArmedRisk`.
+  MVP models 3 unit types: `StandardPatrol` (*Radiopatrulha*), `MotoPatrol`
+  (*Motopatrulha*), and `TacticalUnit` (*Unidade Tática*).
+- **Perimeter containment & tactical pairing**: Interior Base Points in
+  `HighArmedRisk` zones block `StandardPatrol`/`MotoPatrol` while perimeter
+  access-corridor Base Points remain eligible to cover escape routes and
+  adjacent urban cells. `TacticalUnit` teams may enter `HighArmedRisk` zones
+  only under mandatory force pairing (`min_paired_units >= 2`).
+- **Physical stacking caps**: `max_units` per Base Point $j$ and per region $r$.
+
+### Extension 1 — Territorial equity (soft search penalty + hard SLA gate)
+
+Let $c_r(x) = \frac{\sum_{i \in r} D_i C_i(x)}{D_r}$ be the demand-weighted
+coverage fraction of region $r \in R$ (where $D_r = \sum_{i \in r} D_i$).
+Enforcing hard per-region floors inside local search renders small-$P$ states
+($P = 1 \dots 10$) infeasible during fleet-sizing sweeps. PatrolOpt therefore
+combines:
+
+1. **Soft floor + maximin penalties inside the search objective**:
+   $$\text{EquityPenalty}(x) = -\lambda_1 \min_{r \in R} c_r(x) + \lambda_2 \sum_{r \in R} \max(0, f_r - c_r(x)) \cdot D_r$$
+   lifting the worst-off district ($\lambda_1$, cf. Marín et al. 2023) and
+   pricing regional floor deficits ($\lambda_2$).
+2. **Hard floor / SLA gating when recommending $P^*$**: A candidate fleet size
+   $P$ is flagged SLA-compliant only once regional floors and citywide coverage
+   / response-time targets are met.
+
+### Extension 2 — Optimal fleet sizing ($P^*$)
+
+Instead of assuming a fixed fleet $P$, shift planning solves across
+$P = 1 \dots P_{\max}$ using two complementary criteria (detailed in
+[specs/04-fleet-sizing-and-shift-planning.md](specs/04-fleet-sizing-and-shift-planning.md)):
+
+1. **Marginal cost-benefit**: $\min_{P, x} \text{UncoveredRisk}(x) + \text{EquityPenalty}(x) + \sum_{u=1}^P C_{\text{unit}}(\text{type}(u))$.
+2. **Efficiency frontier ("elbow curve") + SLA target**: Returns the full curve
+   `(P, pct_risk_covered, mean_response_time_min, marginal_gain_pct)` in
+   $< 100\text{ ms}$ and pinpoints $P^*$ via SLA satisfaction or the inflection
+   point where marginal coverage gain drops below $\epsilon_{\text{elbow}}$
+   (e.g. $< 0.8\%$ per additional unit).
+
+*(Note: Multi-scenario stochastic matrices `(K, |I|)` and CVaR objectives were
+deliberately dropped in favour of composite demand dampening, policing
+doctrine, fleet sizing, and dynamic redeployment — see §8.)*
+
+### Extension 3 — Dynamic mid-shift redeployment (`/rebalance`)
+
+During an active shift, each unit $u$ is either `Available(current_pb)`
+(generating preventive coverage) or `BusyOnIncident(incident_zone, release_eta)`
+(locked on a call, contributing zero preventive coverage). When units leave
+Zone A for an incident in Zone B, PatrolOpt repairs the resulting coverage hole
+while preventing citywide "ping-pong" cascades via movement hysteresis:
+
+$$\min_{x} \; \text{UncoveredRisk}(x) + \text{EquityPenalty}(x) + \lambda_{\text{dist}} \sum_{u \in U_{\text{avail}}} t_{\text{pb}}(x_u^{\text{curr}}, x_u) + \lambda_{\text{switch}} \sum_{u \in U_{\text{avail}}} \mathbb{I}(x_u \neq x_u^{\text{curr}})$$
+
+subject to three hard operational constraints:
+1. **`max_relocations`**: At most $K$ units (e.g. 2–3) move per event.
+2. **`max_reposition_minutes`**: No available unit travels more than $X$ minutes
+   (e.g. 8 min) to cover a temporary vacuum.
+3. **`min_gain_threshold`**: If net risk reduction falls below threshold, zero
+   units move.
+
+## 2. System overview & specification map
+
+Three tiers with a strict versioned JSON data contract (`"schema": 1`):
 
 ```
-I : demand nodes, weight a_i >= 0 (expected incident intensity)
-J : candidate sites (eligible only — constraints are enforced by pruning J)
-d_ij: travel distance demand i <-> site j
-N_i = { j in J : d_ij <= S }          coverage set of demand i
-p   : number of resources to place
-
-max  Σ_i a_i · y_i
-s.t. y_i <= Σ_{j in N_i} x_j          i ∈ I
-     Σ_j x_j = p
-     x_j ∈ {0,1}, y_i ∈ {0,1}
+┌────────────┐   artefacts    ┌──────────────────────┐   REST/JSON   ┌────────────┐
+│ Python ETL │ ─────────────> │  Rust solver         │ <──────────── │  React web │
+│ + MILP     │  (instance.*)  │  core + HTTP API/CLI │ ────────────> │  frontend  │
+│   oracle   │                │  (/plan, /rebalance) │               │  (presets) │
+└────────────┘                └──────────────────────┘               └────────────┘
 ```
 
-NP-hard → exact methods only feasible for small/downsampled instances; the
-production solver is a metaheuristic (§4), and a MIP on a reduced instance
-serves as the optimality-gap oracle (§6).
+Deep-dive specifications live in `specs/`:
 
-### Extension 1 — equity (primary requirement)
+| Spec File | Scope |
+|---|---|
+| [specs/01-architecture-and-scope.md](specs/01-architecture-and-scope.md) | High-risk enclave problem, pivot rationale, São Paulo context, MVP guardrails |
+| [specs/02-spatial-and-demand-model.md](specs/02-spatial-and-demand-model.md) | H3 res-9 grid $I$, OSM Base Points $J$, OSRM $t_{ij}$, composite $D_i$, $1 - \prod(1 - p_{ij})$ |
+| [specs/03-operational-doctrine.md](specs/03-operational-doctrine.md) | `ZoneTier`, 3 `UnitType`s, perimeter containment, pairing, caps, regional equity |
+| [specs/04-fleet-sizing-and-shift-planning.md](specs/04-fleet-sizing-and-shift-planning.md) | Marginal cost-benefit, $P = 1 \dots P_{\max}$ elbow curve, SLA & inflection $P^*$ |
+| [specs/05-dynamic-redeployment.md](specs/05-dynamic-redeployment.md) | `Available`/`BusyOnIncident` state machine, hysteresis objective, 3 hard move limits |
+| [specs/06-engine-api-and-ui-presets.md](specs/06-engine-api-and-ui-presets.md) | Rust $O(|\mathcal{N}(j)|)$ delta eval, `"schema": 1` JSON contracts, MILP oracle, 3 UI presets |
 
-Partition `I` into regions `r ∈ R` (delegacia districts). Let
-`c_r = (Σ_{i∈r} a_i y_i) / (Σ_{i∈r} a_i)` be the covered fraction of region
-`r`. Plain MCLP ignores `c_r` entirely and will happily leave a low-demand
-region at 0%.
-
-Design choice: a **soft floor + maximin penalty** added to the objective,
-rather than hard constraints:
-
-```
-max  Σ_i a_i·y_i  +  λ₁·min_r c_r  −  λ₂·Σ_r max(0, f_r − c_r)·A_r
-```
-
-- `f_r`: target floor for region `r` (e.g. city-wide mean coverage, or a
-  flat 60%); `A_r` = total demand of `r` normalises the penalty.
-- `λ₁` lifts the worst-off region (maximin/leximin flavour — cf. fairness in
-  MCLP via OWA/α-fairness, Marín et al., *Computers & OR* 2023); `λ₂` prices
-  any region falling below its floor.
-- Rationale: hard per-region floors can render the problem infeasible and
-  fight the covering structure inside a local search; penalties degrade
-  gracefully and give the demo a tunable "equity dial". The ruin/recreate
-  step additionally biases insertion toward deficit regions (§4).
-
-### Extension 2 — stochastic demand (planned)
-
-Historical BO counts are a sample, not the true intensity. Demand is modelled
-as `K` scenarios `ω` (e.g. weekend-night vs weekday-day time windows, or
-Poisson bootstrap resamples of the aggregate) with probabilities `p_ω`.
-
-- **Expected coverage**: `Σ_ω p_ω Σ_i a_i^ω y_i` collapses to the base model
-  with weights `ã_i = Σ_ω p_ω a_i^ω` — free, so it is the default.
-- **Robust coverage**: `max min_ω Σ_i a_i^ω y_i` (maximin across scenarios) —
-  a distinct objective implemented in the scenario-aware evaluator; keeps the
-  same neighbourhood structure.
-- **Busy units** (stretch): MEXCLP-style expected coverage (Daskin 1983) —
-  if `q` is the probability a unit is busy, a node with `k` covering units is
-  covered with probability `1 − q^k`. Nonlinear but still incrementally
-  evaluable; adds the realism that two cars in one hotspot ≠ two cars
-  covering distinct areas.
-
-Scenario representation is a `(K, |I|)` weight matrix so all variants share
-evaluator plumbing.
-
-## 2. System overview
-
-Three tiers with a strict data contract between them:
-
-```
-┌────────────┐   artefacts    ┌──────────────────┐   REST/JSON   ┌────────────┐
-│ Python ETL │ ─────────────> │  Rust solver     │ <──────────── │  React web │
-│ + MIP      │  (instance.*)  │  core + HTTP API │ ────────────> │  frontend  │
-│   oracle   │                │                  │               │            │
-└────────────┘                └──────────────────┘               └────────────┘
-```
-
-- **Rust backend** is the sole implementation of the model and all search
-  algorithms. Exposed as an HTTP API (`solver-api`) built on a pure library
-  crate (`solver-core`), so the same code runs as a CLI binary for batch
-  runs and benchmarks.
-- **Python** does data acquisition/ETL (the SSP datasets are messy —
-  heterogeneous xlsx, encodings, overlapping categories — and pandas/
-  geopandas is the pragmatic tool), emits `instance` artefacts for the
-  solver, and provides the SciPy/HiGHS MIP oracle used only to measure
-  heuristic gap on downsampled instances.
-- **React frontend** is presentation-only: loads instances, calls `/solve`,
-  renders maps and metrics. No optimisation logic in JS/TS.
-
-The **instance file is the contract**: a versioned JSON (optionally with a
-binary companion for the coverage matrix) fully describing a `Problem` —
-demands, weights, scenario matrix, candidate sites, exclusion masks, region
-assignment, parameters. The Rust API accepts it both via `POST` body and via
-file path for the CLI. Version the schema (`"schema": 1`).
-
-## 3. Data layer (Python)
+## 3. Data layer (Python ETL — São Paulo)
 
 | Source | Content | Use |
 |---|---|---|
-| SSP-SP Transparência | geocoded BOs (veículo/celular theft, `SPDadosCriminais_YYYY.xlsx`, 2015+) | primary demand layer — incident lat/lon |
-| dadoscrimesp.com.br (CC BY-SA) | monthly counts per delegacia since 2002, delegacia GeoJSON areas, Censo-2022 population | region partition `R`, per-region totals, rates |
-| GeoSampa | district/police-area polygons | fallback `R`, exclusion overlays |
-| SPSafe (HuggingFace) | cleaned SSP ETL 2003–2022 | fallback if raw SSP unavailable |
+| SSP-SP Transparência | Geocoded BOs (`SPDadosCriminais_YYYY.xlsx`, 2015+) | Crime severity counts per H3 res-9 microzone |
+| dadoscrimesp.com.br (CC BY-SA) | Delegacia GeoJSON polygons, monthly series, Censo-2022 population | Region partition `R`, `PopDensity` factor, baseline comparisons |
+| GeoSampa | District/sector boundaries, slope/viela & social vulnerability layers | `Vulnerability` factor, `RestrictedRoad` / `HighArmedRisk` tier inputs |
+| OpenStreetMap + OSRM/OSMnx | SP road graph, intersections, arterials, POIs | Candidate Base Points `J`, `CirculationPOI` factor, travel times $t_{ij}, t_{jj'}$ |
+| SPSafe (HuggingFace) | Cleaned SSP ETL 2003–2022 | Fallback crime history if raw SSP portal files are unavailable |
 
-Known pitfalls (documented where handled):
-
-- SSP categories overlap (a BO can appear in several natures; victim counts
-  mix with occurrence counts) — deduplicate by BO id; document chosen
-  natures. Never sum categories blindly.
-- Geocoding is incomplete/noisy — drop points outside the region polygon;
-  log the drop rate.
-- Coverage ≠ actual deployment data — the "current allocation" baseline is a
-  heuristic stand-in (delegacia HQ locations + uniform spread), flagged as such.
-
-**Synthetic fallback** (`etl/synthetic.py`): generates a plausible demand
-field (mixture of hotspots + background, seeded) plus a street-grid candidate
-set and exclusion zones. Required so the pipeline, tests, and demo run fully
-offline. Fallback is always announced loudly (pipeline logs a prominent
-warning when real data is unavailable).
-
-### Demand construction
-
-1. Load incidents, filter by region polygon + time window + crime natures.
-2. Aggregate to demand nodes: hexbin/grid cells or clustering centroids with
-   `a_i` = incident count (or forecast intensity if a forecasting step lands).
-3. Scenario matrix `a_i^ω` by slicing the same data along time windows.
-
-### Candidate sites `J`
-
-Default: street-intersection-style grid / delegacia-area centroids sampled at
-~S/2 spacing, minus **exclusion zones** (polygons where units may not stand:
-airports, military, private estates — configurable layer). Constraints are
-enforced by construction: ineligible locations never enter `J`, so every
-solver output is feasible by invariant.
-
-### Distance
-
-Demo tier: haversine × circuity factor (~1.3) — honest approximation, near-zero
-cost, computed in the ETL. Upgrade path: precomputed OD matrix over the OSM
-road network (OSMnx) — still produced in Python and shipped inside the
-instance file. The Rust core never computes geography: it receives the
-coverage matrix `C` (`(I, J)` bitset matrix, materialised once in ETL or
-built in-core from a supplied distance matrix) plus per-site coordinates for
-display only.
+Known pitfalls handled in `etl/`:
+- **Overlapping SSP categories**: Deduplicate strictly by BO primary key before
+  severity weighting; never sum overlapping category tables blindly.
+- **Noisy geocoding**: Drop incidents outside the São Paulo study boundary and
+  log the drop rate prominently.
+- **Offline synthetic fallback (`etl/sources/synthetic.py`)**: Generates a
+  seeded spatial instance with H3 cells, road-graph Base Points, `ZoneTier`
+  enclaves/alleys, and travel times so ETL, tests, and demo run 100% offline.
+  Always logs a prominent warning when activated.
 
 ## 4. Solver core (Rust)
 
-Rust workspace (see `AGENTS.md` for layout):
+- **`solver-core`**: Pure library (`Problem`, `Doctrine`, `FleetState`,
+  `Solution`, incremental evaluators, constructive greedy, local search, ILS,
+  Ruin & Recreate, Tabu/SA). Zero I/O, zero geography math, explicit seeded RNG
+  (`SmallRng` / `ChaCha8Rng`).
+- **`solver-api` & `solver-cli`**: Stateless `axum` server exposing `POST /plan`,
+  `POST /rebalance`, and `GET /healthz`, plus CLI batch commands over the exact
+  same `solver-core` functions.
 
-- `solver-core` — pure library: model types, evaluators, all metaheuristics.
-  No I/O, no networking. `rand` + `SmallRng` seeded explicitly; `serde` types
-  shared with the API.
-- `solver-api` — `axum` HTTP server over `solver-core`:
-  `POST /solve` (instance JSON or `instance_ref` + params → solution JSON
-  + metrics), `GET /healthz`. Stateless; solve jobs run on a blocking
-  executor with a time budget; concurrency limited by a semaphore.
-- `solver-cli` (same binary or thin extra crate) — `solve --instance f.json
-  --algo ils --budget 60s` for batch/bench runs without the server.
-- Frontend contract: `POST /solve` returns `{sites, objective, per_region,
-  history, meta{algo, seed, iterations, elapsed_ms}}`. Errors are structured
-  (`{error: {code, message}}`); 422 for invalid instances.
+### Microsecond $O(|\mathcal{N}(j)|)$ scalar delta evaluation
 
-Solver contract (core): pure functions `solve(&Problem, &mut Rng, Budget) ->
-Solution`; `Solution` carries exactly `p` distinct eligible site indices.
-
-### Local search — the engine everything shares
-
-Teitz–Bart (1968) vertex substitution: repeatedly swap one open site for one
-closed site while improvement exists. All metaheuristics call it.
-
-**Delta evaluation** is the performance-critical detail (cf. Resende &
-Werneck's fast swap for p-median). Maintain `cnt[i]` = number of open sites
-covering demand `i`. Removing `j` uncovers exactly `{i ∈ N_j : cnt[i] = 1}`;
-inserting `k` then covers `{i ∈ N_k : cnt[i] = 0 after removal}`.
-
-Rust representation: coverage `C` as bitsets (`bitvec`/`fixedbitset`) — one
-bitset `cover[j]` = demands covered by site `j`, plus `cnt: Vec<u16>`.
-Evaluating all `k` for a fixed `j` is a handful of bitset ops over
-`cover[j]`/`cover[k]` — effectively the vectorised version of the numpy
-trick, at native speed. The equity penalty changes per region, so per-region
-covered sums are maintained alongside `cnt`. This is the one place where a
-short comment in code explaining the invariant is required.
-
-### Metaheuristics
-
-- **ILS**: perturbation = relocate `q` sites (q adapts down on success, up on
-  failure — poor man's AILS; cf. Maximo & Nascimento, *ITOR* 2024);
-  local search = `swap_search`; acceptance = restart-from-best / SA-lite.
-- **Ruin & Recreate** (Schrimpf et al. 2000): ruin removes a *geographically
-  coherent* subset (all sites within a random disk, or the `k` sites
-  contributing least marginal coverage); recreate reinserts greedily biased
-  toward deficit regions, then `swap_search` polishes; acceptance =
-  SA/threshold-accepting. For covering problems, coherent ruin escapes local
-  optima that random single swaps cannot.
-- **SA**: plain Metropolis over single swaps — baseline sanity check, mostly
-  for the demo's "compare algorithms" view.
-
-`greedy` gives deterministic construction; multi-start randomised greedy
-provides diverse seeds. Algorithms implement a common trait
-(`fn solve(&self, &Problem, &mut Rng, Budget) -> Solution` + `name()`).
+Without a `(K, |I|)` scenario matrix or CVaR quickselect, coverage state per
+microzone $i \in I$ reduces to a single scalar `uncovered_prob[i]` (paired with
+an exact `full_cover_count[i]` counter for $p_{ij,t} = 1.0$ numerical safety)
+and per-region covered sums `covered_demand_r[r]`. Moving or swapping a unit
+touches only $|\mathcal{N}(j)| \approx 15\text{–}30$ neighbouring H3 cells —
+~20 scalar floating-point operations taking microseconds. Consequently,
+warm-started heuristic sweeps from $P = 1$ to $P_{\max}$ complete in well under
+$100\text{ ms}$.
 
 ## 5. Module responsibilities
 
 | Module | Owns | Does not |
 |---|---|---|
-| `etl/` (Python) | source loaders → `instance` artefacts; synthetic fallback; MIP oracle | optimisation, serving |
-| `solver-core` (Rust lib) | `Problem`, `Solution`, evaluators, all metaheuristics | I/O, networking |
-| `solver-api` (Rust bin) | HTTP transport, validation, job execution | algorithms, data loading |
-| `web/` (React+TS) | rendering, parameter forms, calling `/solve` | computation beyond display math |
-| `eval/` (Python, thin) | metrics aggregation over saved results for reports | solver internals |
-
-Dependency direction: `web → API contract`, `etl → instance schema`,
-`api → core`. No crate or tier reaches sideways into another's internals —
-everything crosses through versioned schemas.
+| `etl/` (Python) | SSP-SP/GeoSampa/OSM loaders → `instance` artefacts; synthetic fallback; HiGHS MILP oracle | runtime optimisation, HTTP serving |
+| `solver-core` (Rust lib) | `Problem`, `Doctrine`, `FleetState`, `Solution`, scalar delta evaluators, sizing & rebalance solvers | I/O, networking, GIS routing |
+| `solver-api` (Rust bin) | `POST /plan`, `POST /rebalance`, `GET /healthz`, schema validation, bounded-concurrency execution | search heuristics, ETL |
+| `web/` (React+TS) | map rendering, 3 named presets, fleet-sizing elbow chart, live incident simulator | optimisation logic |
 
 ## 6. Validation strategy
 
-1. **Invariants** (Rust unit tests): `|sites| = p`, distinct, all eligible;
-   reported coverage equals brute-force recompute from `C`.
-2. **Contract tests**: instance schema round-trip (Python writes, Rust reads,
-   Rust writes solution, Python verifies) — the boundary most likely to rot.
-3. **Gap vs exact**: the Python MIP oracle (HiGHS) solves a downsampled
-   instance (~200 demands × 100 sites) to optimality; tests assert heuristic
-   gap ≤ bound and benchmarks print it. This is the only honest quality
-   claim we can make — never state "optimal".
-4. **Reproducibility**: seeded runs deterministic (same instance + seed +
-   iteration budget → identical sites).
-5. **Sanity**: greedy ≥ random; equity penalty lifts `min_r c_r` vs λ=0 on a
-   fixed instance (regression test with stored baseline numbers).
+1. **Invariants (Rust unit tests)**: Every deployed unit sits on an eligible
+   Base Point for its `UnitType`; `max_units` and `min_paired_units >= 2` hold;
+   incremental objective equals brute-force recomputation from scratch.
+2. **Contract tests (`tests-contract/`)**: Schema v1 round-trip across Python
+   ETL, Rust `solver-core`, and JSON responses.
+3. **Gap vs exact MILP oracle (`etl/oracle.py`)**: Because
+   $w_i = \ln(1 - C_i) = \sum_{j,t} z_{j,t} \ln(1 - p_{ij,t})$ is linear in
+   integer unit counts $z_{j,t}$ and $u_i = \exp(w_i)$ is convex, HiGHS
+   (`scipy.optimize.milp`) solves downsampled instances (`instance.small.json`)
+   via outer-approximation tangent cuts to give a provable optimality-gap bound.
+4. **Reproducibility**: Identical `(instance, seed, budget)` yields byte-for-byte
+   identical plans and rebalance moves.
+5. **Operational sanity**: High-risk interior PBs never receive isolated
+   `StandardPatrol` units; small coverage perturbations below
+   `min_gain_threshold` trigger zero rebalance moves.
 
 ## 7. Demo story (web frontend)
 
-Map view (MapLibre/Leaflet): demand heatmap → candidate sites → chosen sites
-with coverage circles; choropleth of `c_r` per delegacia; side-by-side
-"current-like baseline vs optimised" with coverage + worst-region numbers;
-λ sliders for the coverage/equity trade-off; algorithm comparison panel
-(greedy/ILS/R&R vs MIP gap). Precomputed artefacts + a static folium HTML as
-fallback if live solving is flaky on demo day.
+1. **Shift Planning View**: H3 composite-demand surface + OSM Base Points +
+   doctrine perimeter containment around high-risk zones + interactive **Fleet
+   Sizing Elbow Curve** pinpointing recommended $P^*$ (e.g. *"Recommended
+   optimal fleet: 18 units — marginal gain drops below 0.8%/unit above this"*).
+2. **Live Mid-Shift Dispatch & Rebalance View**: Click a microzone to trigger
+   an active incident (locking 1–2 nearby units into `BusyOnIncident`), watch
+   the coverage hole appear, and inspect the `/rebalance` recommendation moving
+   only 1–2 nearby units within `max_reposition_minutes`.
+3. **Named Operational Presets**: Judge-friendly selector switching cleanly
+   between **Stable / Low Movement**, **Balanced**, and **Maximum Response**
+   instead of exposing a wall of raw hyperparameter sliders.
 
 ## 8. Design decisions log
 
 | Decision | Why | Trade-off |
 |---|---|---|
-| Rust solver core + HTTP API | delta-evaluated local search is tight-loop bitset work; Rust gives native speed, determinism, and a clean server for the web demo | two-language repo → mitigated by a versioned instance/solution schema + contract tests |
-| Heuristic-first (ILS/R&R) | MCLP NP-hard; instance sizes (10⁴ demands × 10³ sites) infeasible for MIP | no optimality certificate → mitigated by MIP gap oracle on small instances |
-| Equity as penalty, not hard floor | hard floors → infeasibility; penalties tune smoothly for demo | must calibrate λ; recorded per-instance |
-| Haversine × 1.3 distances | zero-cost, adequate for coverage radius ~km | under/over-covers near barriers; OSMnx upgrade path documented |
-| Exclusion by pruning `J` | feasibility becomes a type invariant | cannot express "forbidden for vehicles but OK for officers" without typed `J` — noted if multi-type lands |
-| Python ETL only (no solver) | pandas/geopandas is the pragmatic tool for SSP data; keeps one solver implementation | drift risk between Python and Rust models → killed by the schema contract + contract tests |
+| Pivot from multi-scenario CVaR to doctrine + dynamic rebalance | Public-security & technical judges value operational realism (enclave doctrine, road travel time, fleet sizing, anti-ping-pong dispatch) far more than abstract bootstrap scenarios; removes $O(K)$ evaluator overhead | Stochastic uncertainty is absorbed into expected composite demand $D_i$ + probabilistic coverage $p_{ij,t}$ rather than explicit scenario trees |
+| Probabilistic coverage $1 - \prod(1 - p_{ij,t})$ | Naturally models diminishing returns of backup coverage and road-time decay; evaluates in $O(|\mathcal{N}(j)|)$ scalar ops | Nonlinear objective → handled in `etl/oracle.py` via exact log-linear convex outer-approximation cuts in HiGHS |
+| Decoupled H3 res-9 demands ($I$) & OSM Base Points ($J$) | Prevents placing vehicles on rivers, hillsides, or off-road hex centroids while keeping fine ~175 m demand granularity | Requires OSM extraction + OSRM/OSMnx travel-time matrix in ETL (backed by synthetic graph fallback) |
+| Typed `ZoneTier` & 3 `UnitType`s | Directly solves the limitation noted in early untyped pruning ("forbidden for cars, allowed for motos or paired tactical units") | Slightly richer `Solution` invariant (`allowed_unit_types`, `max_units`, `min_paired_units >= 2`) |
+| Soft equity penalty in search + hard SLA gate for $P^*$ | Keeps small-$P$ points on the $P = 1 \dots P_{\max}$ curve feasible while ensuring recommended $P^*$ honours territorial floors | Requires calibrating $(\lambda_1, \lambda_2)$, bundled cleanly inside the 3 named presets |
+| 3 Named UI Presets over raw sliders | Prevents cognitive overload during live hackathon judging while exposing meaningful operational trade-offs | Advanced parameter overrides remain available in the API payload for CLI/benchmarks |
 
 ## 9. References
 
-- Church & ReVelle (1974), *The maximal covering location problem* — base model.
-- Daskin (1983), *A maximum expected covering location model* (MEXCLP) — busy-fraction extension.
-- Teitz & Bart (1968), *Heuristic methods for estimating the generalized vertex median* — swap local search.
-- Resende & Werneck (2004), *On the implementation of a swap-based local search for the p-median problem* — fast delta evaluation.
-- Schrimpf, Schneider, Stamm-Wilbrandt & Dueck (2000), *Record breaking optimization results using the ruin and recreate principle* — LNS.
-- Maximo & Nascimento (2024), *A hybrid adaptive ILS for the MCLP* (ITOR; code: github.com/vinymax10/AILS-MCLP) — adaptive perturbation.
-- Curtin, Hayslett-McCall & Qiu (2010), *Determining optimal police patrol areas with maximal covering and backup covering models* — policing formulation.
-- Marín et al. (2023), *Fairness in maximal covering location problems* (Computers & OR); and *Service allocation equity in location coverage analytics* (EJOR 2023) — equity objectives.
-- SSP-SP Transparência portal; dadoscrimesp.com.br; SPSafe dataset — data sources (§3).
+- Church & ReVelle (1974), *The maximal covering location problem* — base covering formulation.
+- Daskin (1983), *A maximum expected covering location model* (MEXCLP) — probabilistic multi-unit saturation coverage.
+- Teitz & Bart (1968), *Heuristic methods for estimating the generalized vertex median* — vertex substitution local search.
+- Resende & Werneck (2004), *On the implementation of a swap-based local search for the p-median problem* — fast incremental delta evaluation.
+- Schrimpf, Schneider, Stamm-Wilbrandt & Dueck (2000), *Record breaking optimization results using the ruin and recreate principle* — LNS ruin & recreate.
+- Brotcorne, Laporte & Semet (2003); Gendreau, Laporte & Semet (2001), *Dynamic ambulance relocation models* — dynamic coverage maintenance with relocation penalties and move budgets.
+- Curtin, Hayslett-McCall & Qiu (2010), *Determining optimal police patrol areas with maximal covering and backup covering models* — police patrol covering.
+- Marín et al. (2023), *Fairness in maximal covering location problems* (*Computers & OR*) — maximin and floor equity in location coverage.
+- Maximo & Nascimento (2024), *A hybrid adaptive ILS for the MCLP* (*ITOR*) — adaptive perturbation ILS.
+- SSP-SP Transparência; dadoscrimesp.com.br; GeoSampa; OpenStreetMap — São Paulo data layers (§3).

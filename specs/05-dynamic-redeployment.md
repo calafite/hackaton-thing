@@ -1,0 +1,102 @@
+# 05 — Dynamic Mid-Shift Redeployment (`/rebalance`)
+
+## 1. Operational Context: Dynamic Coverage Maintenance
+
+A static shift plan (`POST /plan`) is optimal only until the first emergency calls arrive. Once the shift is underway, dispatching patrol units to active incidents removes them from preventive patrol and opens **coverage holes** (*buracos de cobertura*) in their home sectors—especially when units from Zone A are pulled across boundaries into Zone B.
+
+At that moment, the optimization problem transitions from static facility location into **Dynamic Coverage Maintenance (Dynamic Redeployment)**, analogous to modern EMS ambulance and fire-service dispatch management.
+
+---
+
+## 2. Fleet Unit State Machine
+
+Every active shift unit $u \in U_{\text{shift}}$ is tracked in one of two operational states:
+
+```mermaid
+stateDiagram-v2
+    [*] --> Available: Shift Roll-Call (POST /plan)
+    Available --> BusyOnIncident: Dispatched to Incident\n(locks unit, preventive p_ij = 0)
+    Available --> Available: Dynamic Rebalance Move\n(POST /rebalance: from_pb -> to_pb)
+    BusyOnIncident --> Available: Incident Cleared / ETA Reached\n(unit becomes eligible at nearest PB)
+```
+
+### State Definitions
+
+1. **`Available { current_pb: PbId }`** (*Disponível*):
+   - Unit $u$ is actively patrolling around Base Point `current_pb`.
+   - Contributes full preventive coverage $p_{i, \text{current\_pb}, \text{type}(u)}$ to surrounding microzones $i \in \mathcal{N}(\text{current\_pb})$.
+   - Eligible decision variable in `/rebalance`: may either stay at `current_pb` ($x_u = x_u^{\text{curr}}$) or relocate to another doctrinally valid Base Point $x_u \in J$.
+
+2. **`BusyOnIncident { incident_zone: CellId, release_eta_min: f32 }`** (*Em Ocorrência*):
+   - Unit $u$ is committed to handling an active incident in `incident_zone` with expected remaining engagement duration `release_eta_min`.
+   - Contributes **zero preventive coverage** ($p_{i, \cdot, u} = 0$ for all $i \in I$) because the crew is tied up on-scene and unavailable for immediate deterrent patrol or secondary dispatch.
+   - **Locked**: Cannot be reassigned or moved by `/rebalance` until cleared.
+
+> [!TIP]
+> **Optional ETA Weighting Hook (Future Extension)**: While `release_eta_min` is preserved in the state payload primarily for UI timelines and dispatch auditability, `solver-core` can optionally tighten `min_gain_threshold` when all busy units have `release_eta_min <= 5.0 min` so units are never moved for an incident about to clear.
+
+---
+
+## 3. Preventing the "Ping-Pong Effect": Hysteresis Objective
+
+If the backend simply re-ran static `/plan` from scratch over the remaining $|U_{\text{avail}}|$ units after every theft report, a single incident in Zona Sul could trigger a cascading chain reaction relocating 12 patrol cars across São Paulo. Crews would spend their shift driving between Base Points instead of patrolling, burning fuel and frustrating commanders.
+
+To enforce **operational inertia (hysteresis)**, `/rebalance` minimizes uncovered risk and regional inequity jointly with explicit movement penalties relative to the current positions $x^{\text{curr}} = (x_u^{\text{curr}})_{u \in U_{\text{avail}}}$:
+
+$$\min_{x \in \mathcal{X}_{\text{dyn}}(x^{\text{curr}})} \; \underbrace{F_{\text{static}}(x)}_{\substack{\text{UncoveredRisk}(x) \\ + \text{EquityPenalty}(x)}} + \underbrace{\lambda_{\text{dist}} \sum_{u \in U_{\text{avail}}} t_{\text{pb}}\!\left(x_u^{\text{curr}}, x_u\right)}_{\substack{\text{fuel + transit time} \\ \text{out of preventive patrol}}} + \underbrace{\lambda_{\text{switch}} \sum_{u \in U_{\text{avail}}} \mathbb{I}\!\left(x_u \neq x_u^{\text{curr}}\right)}_{\substack{\text{fixed dispatch friction} \\ \text{of moving a crew}}}$$
+
+### Term Roles & Dimensional Scaling
+- **$F_{\text{static}}(x)$**: Evaluates uncovered composite demand $\sum_{i \in I} D_i (1 - C_i(x))$ plus regional equity penalties using **only** `Available` units (`BusyOnIncident` units contribute $0$).
+- **$t_{\text{pb}}(x_u^{\text{curr}}, x_u)$**: Precomputed road travel time in minutes from unit $u$'s current Base Point to candidate Base Point $x_u$ ($t_{\text{pb}}(j, j) = 0$).
+- **$\lambda_{\text{dist}} \ge 0$**: Per-minute movement penalty (scaled internally by mean per-unit demand share $\bar{D}_u = D_{\text{total}} / \max(1, |U_{\text{shift}}|)$ so preset values remain dimensionless across small and large cities). Penalizes long relocations that leave the moving unit unproductive while in transit.
+- **$\lambda_{\text{switch}} \ge 0$**: Fixed activation cost per relocated unit (also scaled by $\bar{D}_u$). Suppresses trivial 1–2 block micro-adjustments that yield negligible risk improvement.
+
+---
+
+## 4. Three Hard Operational Constraints
+
+In addition to soft objective penalties, `/rebalance` enforces three hard feasibility gates directly inside the search neighborhood $\mathcal{X}_{\text{dyn}}(x^{\text{curr}})$:
+
+### Constraint 1 — Movement Budget (`max_relocations`)
+At most $K_{\max}$ available units may change Base Points in response to an event:
+
+$$\sum_{u \in U_{\text{avail}}} \mathbb{I}\!\left(x_u \neq x_u^{\text{curr}}\right) \le \text{max\_relocations}$$
+
+- **Typical value**: `2` or `3` units per rebalance trigger.
+- **Effect**: Guarantees dispatchers receive a concise, human-actionable radio directive (e.g., *"Move RP-104 from Praça da Árvore to Av. Jabaquara; move Moto-12 to Rua Vergueiro"*) rather than a fleet-wide shuffle.
+
+### Constraint 2 — Maximum Reposition Radius (`max_reposition_minutes`)
+No available unit may drive longer than $T_{\text{reposition}}^{\max}$ minutes solely to backfill temporary preventive coverage:
+
+$$\forall u \in U_{\text{avail}}: \quad x_u \neq x_u^{\text{curr}} \implies t_{\text{pb}}\!\left(x_u^{\text{curr}}, x_u\right) \le \text{max\_reposition\_minutes}$$
+
+- **Typical value**: `8.0` minutes (`5.0` min in *Stable / Low Movement*, `12.0` min in *Maximum Response*).
+- **Computational bonus**: Pre-filtering candidate targets per unit $u$ to $\mathcal{R}(u) = \{ j \in J : t_{\text{pb}}(x_u^{\text{curr}}, j) \le \text{max\_reposition\_minutes} \land \text{type}(u) \in \text{allowed}[j] \}$ shrinks each unit's search domain from $|J| \approx 1{,}000$ down to ~15–30 nearby Base Points.
+
+### Constraint 3 — Hysteresis Gain Trigger (`min_gain_threshold`)
+Before committing any movement, let $x^{\text{curr}}$ be the zero-move baseline (all `Available` units remain where they are) and $x^*$ be the best candidate found subject to Constraints 1 & 2. Define the fraction of total city demand risk recovered by $x^*$:
+
+$$\Delta \text{PctRiskRecovered} = 100 \times \frac{\text{UncoveredRisk}(x^{\text{curr}}) - \text{UncoveredRisk}(x^*)}{D_{\text{total}}}$$
+
+And define the fraction of the newly opened **incident coverage hole** recovered (when `prior_uncovered_risk` before the incident is supplied or computed from the pre-incident positions of busy units):
+
+$$\text{PctHoleRecovered} = 100 \times \frac{\text{UncoveredRisk}(x^{\text{curr}}) - \text{UncoveredRisk}(x^*)}{\max\!\left(\varepsilon, \; \text{UncoveredRisk}(x^{\text{curr}}) - \text{UncoveredRisk}(x^{\text{pre\_incident}})\right)}$$
+
+If **either**:
+1. Objective does not strictly improve ($J_{\text{rebal}}(x^*) \ge J_{\text{rebal}}(x^{\text{curr}})$), **or**
+2. $\Delta \text{PctRiskRecovered} < \text{min\_gain\_threshold\_pct}$ (e.g., `< 0.5%` citywide risk or hole already buffered by an overlapping backup unit),
+
+then the solver **rejects all moves** and returns $x^{\text{curr}}$ (`rebalance_triggered: false`, `relocations: []`, `total_transit_minutes: 0.0`).
+
+---
+
+## 5. Doctrinal Safety Invariants During Redeployment
+
+Every `/rebalance` output must preserve all static policing doctrine invariants from [03-operational-doctrine.md](03-operational-doctrine.md):
+
+1. **No Orphaned Tactical Units in `HighArmedRisk`**:
+   - If two `TacticalUnit` squads are stationed at an interior `HighArmedRisk` Base Point $j$ (`min_paired_units == 2`) and **one** of them transitions to `BusyOnIncident` elsewhere, the remaining lone `TacticalUnit` violates `min_paired_units >= 2`!
+   - **Mandatory Safety Rule**: Before optimizing coverage holes, `/rebalance` checks whether any `Available` tactical unit has been left isolated inside a `HighArmedRisk` interior PB. If so, either pairing it with another reachable `Available` tactical unit or withdrawing it to an eligible perimeter/urban PB is treated as a **mandatory safety move** (exempt from `min_gain_threshold`).
+   - Conversely, `/rebalance` may never pull 1 of 2 paired `Available` tactical units out of a `HighArmedRisk` PB while leaving its partner behind alone.
+2. **Capacity Caps (`max_units_pb`)**:
+   - `BusyOnIncident` units are physically at their incident scene, not occupying stand curb capacity at their previous Base Point, so `max_units_pb[j]` counts currently `Available` units assigned to $j$.
