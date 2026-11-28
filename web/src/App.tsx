@@ -33,8 +33,12 @@ export default function App() {
 
   const loadInstance = useCallback((inst: Instance, name: string, source: string) => {
     setInstance(inst);
-    const fleet = inst.unit_catalog.reduce((n, u) => n + (u.available_units ?? 0), 0);
-    if (fleet > 0) setForm((f) => ({ ...f, pMax: fleet }));
+    // Per-type fleet starts from what the dataset declares; undeclared types start at 10.
+    const declared = inst.unit_catalog.some((u) => u.available_units != null);
+    setForm((f) => ({
+      ...f,
+      pool: Object.fromEntries(inst.unit_catalog.map((u) => [u.unit_type, declared ? (u.available_units ?? 0) : 10])),
+    }));
     setInstName(name);
     setInstSource(source);
     setPlan(null);
