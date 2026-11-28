@@ -5,6 +5,9 @@ import react from "@vitejs/plugin-react";
 // production deploys should point VITE_API_BASE at the solver origin.
 export default defineConfig({
   plugins: [react()],
+  optimizeDeps: {
+    exclude: ["maplibre-gl"],
+  },
   server: {
     proxy: {
       "/api": {
