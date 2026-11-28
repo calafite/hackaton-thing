@@ -163,6 +163,20 @@ Suppose a single unit at $t_{ij}(w) = 1\text{ min}$ yields $p = 0.80$:
 - **3rd unit**: $C_i = 1 - 0.20^3 = 0.992$ (**$+3.2\%$** marginal gain)
 - **5th unit**: $C_i = 1 - 0.20^5 = 0.99968$ (**$+0.03\%$** marginal gain — solver naturally prefers deploying the 5th unit elsewhere)
 
+### 4.2.1 Demand-Driven Workload (hot areas need more than one vehicle)
+A single vehicle cannot serve a dense, high-crime microzone as fully as a quiet one. The kernel is therefore multiplied by a per-cell availability factor
+
+$$a_i = \min\left(1, \frac{1 + \beta}{1 + \beta \cdot D_i / \bar{D}}\right), \qquad p'_{ij,t} = a_i \cdot p_{ij,t}$$
+
+with $\bar{D}$ the mean composite demand over cells with $D_i > 0$ and $\beta$ = `workload_beta` (default `0.5`; `0` disables the factor). An average cell is unaffected ($a_i = 1$); a cell with $3\times$ the mean demand gets $a_i = 0.6$, so a second and third vehicle there add far more than they would elsewhere. Base points near such demand carry a higher `max_units` (ETL: `2`–`4` by local demand quantile), so the solver can stack vehicles where it pays.
+
+### 4.2.2 Fleet-Dependent Reach
+The catalog's $\tau_{\text{sla}}(t)$ and $T_{\max}(t)$ describe a vehicle's reach at a reference fleet size `metadata.reference_fleet_size` ($N_{\text{ref}}$). With fewer vehicles each one must patrol a wider area, at the cost of longer travel times; with more, each concentrates on a smaller one:
+
+$$s = \text{clamp}\left(\sqrt{N_{\text{ref}} / N},\; s_{\min},\; s_{\max}\right), \qquad \tau' = s\,\tau,\quad T'_{\max} = s\,T_{\max},\quad \kappa' = \kappa / s$$
+
+where $N$ is the total fleet of the request (deployable + busy units for `/plan`, units in the fleet state for `/rebalance`) and $(s_{\min}, s_{\max})$ = (`reach_scale_min`, `reach_scale_max`) default `(0.5, 2.0)`. The curve keeps its shape; $p_{\max}$ is unchanged, and the price of the wider reach appears in the response-time metrics. One scale is used for the whole request, including its sizing curve. Without `reference_fleet_size`, $s = 1$. Instance travel pairs must extend to $s_{\max} \cdot T_{\max}$.
+
 ### 4.3 Expected Uncovered Risk & Effective Response Time
 For active `TimeWindow` $w$, citywide expected uncovered risk is the scalar sum:
 

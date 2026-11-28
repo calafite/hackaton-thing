@@ -77,7 +77,8 @@ fn warnings(resp: &PlanResponse) -> Vec<String> {
 /// from the unused part of the fleet would still gain coverage.
 fn assert_no_useful_unit_left(instance: &Instance, req: &PlanRequest, resp: &PlanResponse) {
     let params = req.resolved_params().unwrap();
-    let problem = Problem::build(instance, &params).unwrap();
+    let scale = resp.meta.extra["reach_scale"].as_f64().unwrap();
+    let problem = Problem::build_scaled(instance, &params, None, scale).unwrap();
     let mut st = State::new(&problem, Objective::from_params(&params));
     for a in &resp.recommended_allocation.assignments {
         st.add(
@@ -312,7 +313,8 @@ fn reported_metrics_match_from_scratch_evaluation() {
     let req = request(json!({ "p_max": 12 }));
     let resp = plan(instance, &req).unwrap();
     let params = req.resolved_params().unwrap();
-    let problem = Problem::build(instance, &params).unwrap();
+    let scale = resp.meta.extra["reach_scale"].as_f64().unwrap();
+    let problem = Problem::build_scaled(instance, &params, None, scale).unwrap();
     let mut counts: HashMap<(u32, u32), u32> = HashMap::new();
     for a in &resp.recommended_allocation.assignments {
         let key = (
@@ -648,6 +650,7 @@ fn tiny() -> Instance {
         schema: 1,
         metadata: Metadata {
             default_time_window: None,
+            reference_fleet_size: None,
             instance_id: "tiny-plan".into(),
             region_name: "test".into(),
             data_source: "unit-test".into(),

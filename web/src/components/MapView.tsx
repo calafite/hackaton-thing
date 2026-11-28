@@ -90,7 +90,7 @@ function pbsGeojson(inst: Instance, plan: PlanResponse | null) {
 }
 
 function routesGeojson(inst: Instance, plan: PlanResponse, maxRoutes: number) {
-  const cov = cellCoverage(inst, plan.recommended_allocation.assignments);
+  const cov = cellCoverage(inst, plan.recommended_allocation.assignments, plan.meta);
   const pbOf = new Map(inst.base_points.map((p) => [p.pb_id, p]));
   const demand = inst.microzones.map((c) => c.weighted_crimes);
   const order = inst.microzones
@@ -242,7 +242,7 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !instance || !map.isStyleLoaded()) return;
-    const cov = plan ? cellCoverage(instance, plan.recommended_allocation.assignments) : null;
+    const cov = plan ? cellCoverage(instance, plan.recommended_allocation.assignments, plan.meta) : null;
     (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, cov));
     (map.getSource("hexagons") as maplibregl.GeoJSONSource)?.setData(hexagonsGeojson(instance, cov));
     (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbsGeojson(instance, plan));

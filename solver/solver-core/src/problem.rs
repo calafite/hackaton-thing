@@ -38,6 +38,8 @@ pub struct UnitTypeInfo {
     pub name: String,
     pub unit_cost: f64,
     pub p_max: f64,
+    /// Effective kernel parameters, i.e. the catalog values after the
+    /// problem's `reach_scale` (`tau * s`, `kappa / s`, `t_cutoff * s`).
     pub tau_sla_min: f64,
     pub kappa: f64,
     pub t_cutoff_min: f64,
@@ -65,6 +67,8 @@ pub struct Problem {
     pub time_window_label: Option<String>,
     /// Non-fatal data defects tolerated during build; the caller should log them.
     pub warnings: Vec<String>,
+    /// Time-stretch `s > 0` applied to every unit type's kernel (see `crate::reach`).
+    pub reach_scale: f64,
 
     /// Catalog order; index `t`.
     pub unit_types: Vec<UnitTypeInfo>,
@@ -77,6 +81,10 @@ pub struct Problem {
     pub cell_tier: Vec<ZoneTier>,
     /// `sum_i D_i`, strictly positive.
     pub total_demand: f64,
+    /// Workload availability in `(0, 1]`, already folded into every coverage
+    /// edge: `min(1, (1 + beta) / (1 + beta * D_i / mean_D))`, `mean_D` over
+    /// cells with `D > 0`. All 1 when `workload_beta == 0`.
+    pub cell_avail: Vec<f64>,
 
     // Base points, instance order.
     pub pb_ids: Vec<u32>,
@@ -179,7 +187,28 @@ impl Problem {
         params: &PresetParams,
         window: Option<&TimeWindow>,
     ) -> Result<Problem, SolveError> {
+        Self::build_scaled(instance, params, window, 1.0)
+    }
+
+    /// `build_for_window` with every unit type's kernel stretched in time by
+    /// `reach_scale = s > 0`: `tau' = tau * s`, `t_cutoff' = t_cutoff * s`,
+    /// `kappa' = kappa / s` (same curve shape, wider or narrower reach;
+    /// `p_max` unchanged). `s = 1` reproduces the catalog kernel exactly.
+    pub fn build_scaled(
+        instance: &Instance,
+        params: &PresetParams,
+        window: Option<&TimeWindow>,
+        reach_scale: f64,
+    ) -> Result<Problem, SolveError> {
         params.validate()?;
+        if !(reach_scale.is_finite() && reach_scale > 0.0) {
+            return Err(SolveError::InvalidRequest(format!(
+                "reach scale must be finite and > 0, got {reach_scale}"
+            )));
+        }
+        if instance.metadata.reference_fleet_size == Some(0) {
+            return Err(invalid("metadata.reference_fleet_size must be >= 1".into()));
+        }
         if instance.schema != SCHEMA_VERSION {
             return Err(invalid(format!(
                 "unsupported schema version {}, expected {SCHEMA_VERSION}",
@@ -297,9 +326,9 @@ impl Problem {
                 name: u.unit_type.clone(),
                 unit_cost: u.unit_cost,
                 p_max: u.p_max,
-                tau_sla_min: u.tau_sla_min,
-                kappa: u.kappa,
-                t_cutoff_min: u.t_cutoff_min,
+                tau_sla_min: u.tau_sla_min * reach_scale,
+                kappa: u.kappa / reach_scale,
+                t_cutoff_min: u.t_cutoff_min * reach_scale,
                 allowed_tiers,
                 high_risk_min_paired: u.high_risk_min_paired,
                 available_units: u.available_units,
@@ -430,6 +459,13 @@ impl Problem {
                 "total composite demand must be > 0, got {total_demand}"
             )));
         }
+        let n_pos = demand.iter().filter(|&&d| d > 0.0).count();
+        let mean_demand = total_demand / n_pos as f64;
+        let beta = params.workload_beta;
+        let cell_avail: Vec<f64> = demand
+            .iter()
+            .map(|&d| ((1.0 + beta) / (1.0 + beta * d / mean_demand)).min(1.0))
+            .collect();
 
         let n_pbs = instance.base_points.len();
         let mut pb_index = HashMap::with_capacity(n_pbs);
@@ -554,6 +590,8 @@ impl Problem {
 
         let mut buckets: Vec<Vec<CoverageEdge>> = vec![Vec::new(); n_types * n_pbs];
         let mut seen = HashSet::with_capacity(instance.travel_pb_to_cell.len());
+        // Longest (car, moto) window-scaled travel time present in the instance.
+        let mut horizon = (0.0f64, 0.0f64);
         for e in &instance.travel_pb_to_cell {
             let ctx = format!(
                 "travel_pb_to_cell (pb_id={}, cell_id={})",
@@ -588,6 +626,8 @@ impl Problem {
             )?;
             check_congestion(&ctx, e.congestion_by_window.as_ref(), &window_ids)?;
             let (f_car, f_moto) = travel_factors(e.congestion_by_window.as_ref());
+            horizon.0 = horizon.0.max(e.car_minutes * f_car);
+            horizon.1 = horizon.1.max(e.moto_minutes * f_moto);
             let gamma = e.perimeter_factor;
             let tier = cell_tier[i];
             for (t, u) in unit_types.iter().enumerate() {
@@ -607,7 +647,8 @@ impl Problem {
                 if minutes > u.t_cutoff_min {
                     continue;
                 }
-                let p = u.p_max * gamma / (1.0 + (u.kappa * (minutes - u.tau_sla_min)).exp());
+                let p = u.p_max * gamma / (1.0 + (u.kappa * (minutes - u.tau_sla_min)).exp())
+                    * cell_avail[i];
                 if p > 0.0 {
                     buckets[t * n_pbs + j].push(CoverageEdge {
                         cell: i as u32,
@@ -619,6 +660,23 @@ impl Problem {
             }
         }
         drop(seen);
+        // Only a widened reach can outrun the ETL's travel cap; at `s <= 1` the
+        // catalog cutoff is the instance's own contract.
+        if reach_scale > 1.0 {
+            for u in &unit_types {
+                let h = if u.uses_moto_time {
+                    horizon.1
+                } else {
+                    horizon.0
+                };
+                if u.t_cutoff_min > h {
+                    warnings.push(format!(
+                        "{}: effective reach cutoff {:.1} min (reach scale {:.2}) exceeds the instance's travel horizon of {:.1} min; coverage beyond the horizon cannot be credited",
+                        u.name, u.t_cutoff_min, reach_scale, h
+                    ));
+                }
+            }
+        }
         let mut cov_offsets = Vec::with_capacity(buckets.len() + 1);
         let mut cov_edges = Vec::with_capacity(buckets.iter().map(Vec::len).sum());
         cov_offsets.push(0);
@@ -701,12 +759,14 @@ impl Problem {
             time_window: window.map(|w| w.id.clone()),
             time_window_label: window.map(|w| w.label.clone()),
             warnings,
+            reach_scale,
             unit_types,
             cell_ids: instance.microzones.iter().map(|c| c.cell_id).collect(),
             demand,
             cell_region,
             cell_tier,
             total_demand,
+            cell_avail,
             pb_ids: instance.base_points.iter().map(|b| b.pb_id).collect(),
             pb_region,
             pb_tier,
