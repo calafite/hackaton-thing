@@ -16,7 +16,8 @@ node_modules/
 web/dist/
 
 # Data — never commit incident-level records or bulky artefacts
-data/raw/*
-data/processed/*
 !data/raw/.gitkeep
 !data/processed/.gitkeep
+
+# Raw BO exports exceed GitHub file-size limit; keep local only
+data/raw/*.xlsx
