@@ -1,0 +1,242 @@
+import { useEffect, useRef } from "react";
+import maplibregl from "maplibre-gl";
+import "maplibre-gl/dist/maplibre-gl.css";
+import type { Instance, PlanResponse } from "../types";
+import { cellCoverage } from "../localSolver";
+
+const TYPE_COLOR: Record<string, string> = {
+  StandardPatrol: "#2f9e6e",
+  MotoPatrol: "#2fb1c9",
+  TacticalUnit: "#a04fd4",
+};
+
+interface Props {
+  instance: Instance | null;
+  plan: PlanResponse | null;
+  showRoutes: boolean;
+  showCells: boolean;
+  maxRoutes: number;
+}
+
+function cellsGeojson(inst: Instance, cov: ReturnType<typeof cellCoverage> | null) {
+  const uncovered = cov?.uncovered;
+  return {
+    type: "FeatureCollection" as const,
+    features: inst.microzones.map((c, i) => ({
+      type: "Feature" as const,
+      geometry: { type: "Point" as const, coordinates: [c.lon, c.lat] },
+      properties: {
+        cell_id: c.cell_id,
+        zone_tier: c.zone_tier,
+        demand: c.weighted_crimes,
+        coverage: uncovered ? 1 - uncovered[i] : 0,
+        solved: cov ? 1 : 0,
+      },
+    })),
+  };
+}
+
+function pbsGeojson(inst: Instance, plan: PlanResponse | null) {
+  const byPb = new Map<number, string[]>();
+  for (const a of plan?.recommended_allocation.assignments ?? []) {
+    byPb.set(a.pb_id, [...(byPb.get(a.pb_id) ?? []), a.unit_type]);
+  }
+  return {
+    type: "FeatureCollection" as const,
+    features: inst.base_points.map((pb) => {
+      const types = byPb.get(pb.pb_id) ?? [];
+      return {
+        type: "Feature" as const,
+        geometry: { type: "Point" as const, coordinates: [pb.lon, pb.lat] },
+        properties: {
+          pb_id: pb.pb_id,
+          name: pb.name,
+          zone_tier: pb.zone_tier,
+          perimeter: pb.is_perimeter_access ? 1 : 0,
+          assigned: types.length,
+          unit_types: types.join(", "),
+          unit_color: types.length ? (TYPE_COLOR[types[0]] ?? "#888") : "#8a90a0",
+        },
+      };
+    }),
+  };
+}
+
+function routesGeojson(inst: Instance, plan: PlanResponse, maxRoutes: number) {
+  const cov = cellCoverage(inst, plan.recommended_allocation.assignments);
+  const pbOf = new Map(inst.base_points.map((p) => [p.pb_id, p]));
+  const demand = inst.microzones.map((c) => c.weighted_crimes);
+  const order = inst.microzones
+    .map((_c, i) => ({ i, w: demand[i] * (1 - cov.uncovered[i]) }))
+    .filter((d) => d.w > 0)
+    .sort((a, b) => b.w - a.w)
+    .slice(0, maxRoutes);
+  return {
+    type: "FeatureCollection" as const,
+    features: order.flatMap(({ i }) => {
+      const pbId = cov.bestPb[i];
+      const pb = pbId >= 0 ? pbOf.get(pbId) : null;
+      if (!pb) return [];
+      const c = inst.microzones[i];
+      return [{
+        type: "Feature" as const,
+        geometry: {
+          type: "LineString" as const,
+          coordinates: [[pb.lon, pb.lat], [c.lon, c.lat]],
+        },
+        properties: { cell_id: c.cell_id, minutes: cov.bestT[i], coverage: 1 - cov.uncovered[i] },
+      }];
+    }),
+  };
+}
+
+export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const fitted = useRef(false);
+
+  useEffect(() => {
+    if (!ref.current || mapRef.current) return;
+    const map = new maplibregl.Map({
+      container: ref.current,
+      style: {
+        version: 8,
+        sources: {
+          base: {
+            type: "raster",
+            tiles: [
+              "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
+              "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
+              "https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
+            ],
+            tileSize: 256,
+            attribution: "© OpenStreetMap contributors © CARTO",
+          },
+        },
+        layers: [{ id: "base", type: "raster", source: "base" }],
+      },
+      center: [-46.63, -23.55],
+      zoom: 9.6,
+    });
+    map.addControl(new maplibregl.NavigationControl(), "bottom-right");
+    map.on("load", () => {
+      map.addSource("cells", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      map.addSource("pbs", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      map.addSource("routes", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+
+      map.addLayer({
+        id: "routes", type: "line", source: "routes",
+        paint: {
+          "line-color": ["interpolate", ["linear"], ["get", "coverage"], 0.1, "#3b4150", 0.9, "#7ef0c4"],
+          "line-width": 1.2,
+          "line-opacity": 0.55,
+        },
+      });
+      map.addLayer({
+        id: "cells", type: "circle", source: "cells",
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["get", "demand"], 0, 2, 800, 7],
+          "circle-opacity": 0.85,
+          "circle-stroke-width": 0.4,
+          "circle-stroke-color": "#0b0d11",
+          "circle-color": [
+            "case",
+            ["==", ["get", "solved"], 0],
+            ["match", ["get", "zone_tier"], "HighArmedRisk", "#c0392b", "RestrictedRoad", "#e0a63c", "#5b8dd9"],
+            ["interpolate", ["linear"], ["get", "coverage"], 0, "#3a3f4c", 0.35, "#7a5fb0", 0.6, "#2f9e6e", 0.85, "#7ef0c4"],
+          ],
+        },
+      });
+      map.addLayer({
+        id: "pbs", type: "circle", source: "pbs",
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["get", "assigned"], 0, 4, 1, 7, 4, 10],
+          "circle-color": ["get", "unit_color"],
+          "circle-stroke-width": ["case", ["==", ["get", "perimeter"], 1], 2.4, 1.1],
+          "circle-stroke-color": ["case", ["==", ["get", "perimeter"], 1], "#f1c40f", "#0b0d11"],
+        },
+      });
+      map.addLayer({
+        id: "pbs-label", type: "symbol", source: "pbs",
+        filter: [">=", ["get", "assigned"], 1],
+        layout: {
+          "text-field": ["to-string", ["get", "assigned"]],
+          "text-size": 11,
+          "text-font": ["Open Sans Bold"],
+          "text-offset": [0, -1.4],
+        },
+        paint: { "text-color": "#fff", "text-halo-color": "#000", "text-halo-width": 1.5 },
+      });
+
+      map.on("click", "cells", (e) => {
+        const p = e.features?.[0]?.properties;
+        if (!p) return;
+        new maplibregl.Popup({ closeButton: false })
+          .setLngLat(e.lngLat)
+          .setHTML(`<b>cell ${p.cell_id}</b><br/>tier: ${p.zone_tier}<br/>weighted crimes: ${(+p.demand).toFixed(0)}<br/>coverage: ${(p.coverage * 100).toFixed(0)}%`)
+          .addTo(map);
+      });
+      map.on("click", "pbs", (e) => {
+        const p = e.features?.[0]?.properties;
+        if (!p) return;
+        new maplibregl.Popup()
+          .setLngLat(e.lngLat)
+          .setHTML(`<b>${p.name || `PB ${p.pb_id}`}</b><br/>tier: ${p.zone_tier}${p.perimeter ? " · perimeter" : ""}<br/>units: ${p.assigned ? p.unit_types : "—"}`)
+          .addTo(map);
+      });
+      for (const l of ["cells", "pbs"]) {
+        map.on("mouseenter", l, () => (map.getCanvas().style.cursor = "pointer"));
+        map.on("mouseleave", l, () => (map.getCanvas().style.cursor = ""));
+      }
+    });
+    mapRef.current = map;
+    return () => { map.remove(); mapRef.current = null; };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !instance || !map.isStyleLoaded()) return;
+    (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, plan ? cellCoverage(instance, plan.recommended_allocation.assignments) : null));
+    (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbsGeojson(instance, plan));
+    (map.getSource("routes") as maplibregl.GeoJSONSource)?.setData(
+      plan && showRoutes
+        ? routesGeojson(instance, plan, maxRoutes)
+        : { type: "FeatureCollection", features: [] },
+    );
+    if (!fitted.current) {
+      const lons = instance.microzones.map((c) => c.lon);
+      const lats = instance.microzones.map((c) => c.lat);
+      map.fitBounds(
+        [[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]],
+        { padding: 60, duration: 800 },
+      );
+      fitted.current = true;
+    }
+  }, [instance, plan, showRoutes, maxRoutes]);
+
+  // wait for style load before first data push
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !instance) return;
+    const onLoad = () => {
+      (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, null));
+      (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbsGeojson(instance, null));
+      if (!fitted.current) {
+        const lons = instance.microzones.map((c) => c.lon);
+        const lats = instance.microzones.map((c) => c.lat);
+        map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 60 });
+        fitted.current = true;
+      }
+    };
+    if (map.isStyleLoaded()) onLoad();
+    else map.once("load", onLoad);
+  }, [instance]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !map.isStyleLoaded()) return;
+    map.setLayoutProperty("cells", "visibility", showCells ? "visible" : "none");
+  }, [showCells]);
+
+  return <div ref={ref} className="map" />;
+}

@@ -248,13 +248,20 @@ def downsample(instance: dict, max_cells: int = 200, max_pbs: int = 80) -> dict:
             ]
         )
 
-    pad = 0.02  # ~2 km
-    lat_min, lat_max = sub["lat"].min() - pad, sub["lat"].max() + pad
-    lon_min, lon_max = sub["lon"].min() - pad, sub["lon"].max() + pad
+    # PBs are chosen by connectivity, not bounding box: rank by the weighted
+    # demand of selected cells each PB can actually reach in the travel matrix.
+    p2c_full = pd.DataFrame(instance["travel_pb_to_cell"])
+    demand_of = sub.set_index("cell_id")["weighted_crimes"]
+    reach = p2c_full[p2c_full["cell_id"].isin(demand_of.index)].copy()
+    reach["w"] = reach["cell_id"].map(demand_of)
+    pb_rank = reach.groupby("pb_id")["w"].sum().sort_values(ascending=False)
+
     pbs = pd.DataFrame(instance["base_points"])
-    keep_pb = pbs[pbs["lat"].between(lat_min, lat_max) & pbs["lon"].between(lon_min, lon_max)].head(
-        max_pbs
-    )
+    keep_ids = pb_rank.index[:max_pbs]
+    keep_pb = pbs[pbs["pb_id"].isin(keep_ids)]
+    if len(keep_pb) < max_pbs:  # pad with nearest-in-space PBs (may be edge-less)
+        extra = pbs[~pbs["pb_id"].isin(keep_ids)].head(max_pbs - len(keep_pb))
+        keep_pb = pd.concat([keep_pb, extra])
 
     cell_map = {old: new for new, old in enumerate(sub["cell_id"])}
     pb_map = {old: new for new, old in enumerate(keep_pb["pb_id"])}
