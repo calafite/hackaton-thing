@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 description = "HTTP API (axum) and CLI binary over solver-core"
 
+[lib]
+name = "solver_api"
+path = "src/lib.rs"
+
 [[bin]]
 name = "solver"
 path = "src/main.rs"
@@ -17,3 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

@@ -91,6 +91,11 @@
           "high_risk_min_paired": {
             "type": ["integer", "null"],
             "minimum": 1
+          },
+          "available_units": {
+            "description": "How many vehicles of this type exist for the shift. The solver deploys up to this many; a request fleet_pool overrides it.",
+            "type": "integer",
+            "minimum": 0
           }
         }
       }
