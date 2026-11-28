@@ -5,11 +5,9 @@ import { planSummary, unitTypeLabel } from "../displayLabels";
 
 export interface SolverForm {
   preset: string;
-  pMax: number;
   seed: number;
   budgetMs: number;
   pool: Record<string, number>;
-  usePool: boolean;
   slaCov: string;
   slaResp: string;
   slaElbow: string;
@@ -18,11 +16,9 @@ export interface SolverForm {
 
 export const DEFAULT_FORM: SolverForm = {
   preset: "balanced",
-  pMax: 30,
   seed: 1,
   budgetMs: 80,
   pool: {},
-  usePool: false,
   slaCov: "",
   slaResp: "",
   slaElbow: "",
@@ -48,11 +44,20 @@ interface Props {
 
 const EXAMPLES = ["instance.small.json", "instance.night.small.json"];
 
+// Vehicles of each type the user says exist for this shift (catalog types only).
+export function fleetPool(form: SolverForm, inst: Instance): Record<string, number> {
+  return Object.fromEntries(inst.unit_catalog.map((u) => [u.unit_type, form.pool[u.unit_type] ?? 0]));
+}
+
+export function fleetTotal(form: SolverForm, inst: Instance): number {
+  return Object.values(fleetPool(form, inst)).reduce((a, b) => a + b, 0);
+}
+
 export function buildRequest(form: SolverForm, inst: Instance, instName: string): PlanRequest {
   const req: PlanRequest = {
     schema: 1,
     preset: form.preset,
-    p_max: form.pMax,
+    p_max: Math.max(1, fleetTotal(form, inst)),
     solver: { seed: form.seed, budget_ms: form.budgetMs },
     instance: inst,
   };
@@ -60,12 +65,7 @@ export function buildRequest(form: SolverForm, inst: Instance, instName: string)
     delete req.instance;
     req.instance_ref = instName.slice(4);
   }
-  if (form.usePool) {
-    const pool = Object.fromEntries(
-      inst.unit_catalog.map((u) => [u.unit_type, form.pool[u.unit_type] ?? 0]),
-    );
-    if (Object.values(pool).some((v) => v > 0)) req.fleet_pool = pool;
-  }
+  req.fleet_pool = fleetPool(form, inst);
   const sla: Record<string, number> = {};
   if (form.slaCov !== "") sla.min_coverage_pct = parseFloat(form.slaCov);
   if (form.slaResp !== "") sla.max_mean_response_min = parseFloat(form.slaResp);
@@ -137,28 +137,23 @@ export function LeftPanel(p: Props) {
           </select>
         </div>
         <p className="help">{form.preset === "balanced" ? "O perfil equilibrado busca 85% de cobertura de risco e tempo médio de resposta de 5 minutos, respeitando os mínimos de cada setor." : form.preset === "max_response" ? "A resposta mais rápida eleva a meta para 90% de cobertura e tempo médio de resposta de 4,2 minutos." : "A cobertura estável usa uma meta de 80% de cobertura e tempo médio de resposta de 6 minutos."} As metas são objetivos, não garantias.</p>
-        <div className="row"><label>Unidades disponíveis (máximo)</label>
-          <input type="number" min={1} max={200} value={form.pMax}
-            onChange={(e) => setForm({ ...form, pMax: Math.max(1, +e.target.value || 1) })} /></div>
-        <p className="help">Uma unidade é uma equipe ou viatura de patrulhamento, não um policial individual. Por padrão, usa todos os veículos declarados no conjunto de dados. O planejador usa todos enquanto ainda aumentam a cobertura.</p><details><summary>Configurações avançadas</summary><div className="row"><label>Semente de reprodutibilidade</label>
+        <h3>Veículos disponíveis para este turno</h3>
+        {p.instance ? p.instance.unit_catalog.map((u) => (
+          <div className="row" key={u.unit_type}>
+            <label>{unitTypeLabel(u.unit_type)}</label>
+            <input type="number" min={0} max={999} value={form.pool[u.unit_type] ?? 0}
+              onChange={(e) => setForm({ ...form, pool: { ...form.pool, [u.unit_type]: Math.max(0, Math.floor(+e.target.value || 0)) } })} />
+          </div>
+        )) : <p className="help">Escolha um conjunto de dados primeiro para definir quantos veículos de cada tipo estão disponíveis.</p>}
+        {p.instance && <div className="kv"><span>Total de veículos</span><b>{fleetTotal(form, p.instance).toLocaleString("pt-BR")}</b></div>}
+        <p className="help">Defina o limite de cada tipo de veículo para refletir a frota realmente disponível. Os valores iniciais usam as quantidades declaradas no conjunto de dados; se nenhuma quantidade estiver declarada, cada tipo começa em 10. O planejador nunca usa mais unidades de um tipo do que o limite informado e usa todas enquanto ainda aumentarem a cobertura. Em áreas de alto risco, equipes táticas só são alocadas em pares; portanto, uma quantidade ímpar pode deixar uma unidade sem alocação.</p><details><summary>Configurações avançadas</summary><div className="row"><label>Semente de reprodutibilidade</label>
           <input type="number" value={form.seed} onChange={(e) => setForm({ ...form, seed: +e.target.value || 0 })} /></div>
         <div className="row"><label>Tempo de busca (milissegundos)</label>
           <input type="number" min={1} value={form.budgetMs}
             onChange={(e) => setForm({ ...form, budgetMs: Math.max(1, +e.target.value || 1) })} /></div>
 
         <details>
-          <summary>Limites de unidades e metas de atendimento</summary>
-          <div className="row">
-            <label><input type="checkbox" checked={form.usePool}
-              onChange={(e) => setForm({ ...form, usePool: e.target.checked })} /> Limitar unidades disponíveis por tipo</label>
-          </div>
-          {form.usePool && p.instance?.unit_catalog.map((u) => (
-            <div className="row" key={u.unit_type}>
-              <label>{unitTypeLabel(u.unit_type)}</label>
-              <input type="number" min={0} value={form.pool[u.unit_type] ?? 0}
-                onChange={(e) => setForm({ ...form, pool: { ...form.pool, [u.unit_type]: Math.max(0, +e.target.value || 0) } })} />
-            </div>
-          ))}
+          <summary>Metas de atendimento</summary>
           <div className="row"><label>Meta de cobertura de risco (%)</label>
             <input placeholder="padrão do perfil" value={form.slaCov} onChange={(e) => setForm({ ...form, slaCov: e.target.value })} /></div>
           <div className="row"><label>Meta de tempo médio de resposta (min)</label>
@@ -173,7 +168,7 @@ export function LeftPanel(p: Props) {
         </div>
 
         </details>
-        <button className="run" disabled={!p.instance || p.running} onClick={p.onRun}>
+        <button className="run" disabled={!p.instance || p.running || fleetTotal(form, p.instance) === 0} onClick={p.onRun}>
           {p.running ? "Preparando seu plano…" : "Criar plano de patrulhamento"}
         </button>
         {p.runError && <div className="err">{p.runError}</div>}
