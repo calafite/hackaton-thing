@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { cellToBoundary, isValidCell } from "h3-js";
 import type { Instance, PlanResponse } from "../types";
 import { cellCoverage } from "../localSolver";
 
@@ -33,6 +34,31 @@ function cellsGeojson(inst: Instance, cov: ReturnType<typeof cellCoverage> | nul
         solved: cov ? 1 : 0,
       },
     })),
+  };
+}
+
+// h3-js returns [lat, lng] pairs; GeoJSON polygons need [lng, lat] closed rings
+function hexagonsGeojson(inst: Instance, cov: ReturnType<typeof cellCoverage> | null) {
+  const uncovered = cov?.uncovered;
+  return {
+    type: "FeatureCollection" as const,
+    features: inst.microzones.flatMap((c, i) => {
+      // synthetic instances use placeholder indexes like "synthetic"; invalid cells would throw in cellToBoundary
+      if (!c.h3_index || !isValidCell(c.h3_index)) return [];
+      const ring = cellToBoundary(c.h3_index).map(([lat, lng]) => [lng, lat] as [number, number]);
+      ring.push(ring[0]);
+      return [{
+        type: "Feature" as const,
+        geometry: { type: "Polygon" as const, coordinates: [ring] },
+        properties: {
+          cell_id: c.cell_id,
+          zone_tier: c.zone_tier,
+          demand: c.weighted_crimes,
+          coverage: uncovered ? 1 - uncovered[i] : 0,
+          solved: cov ? 1 : 0,
+        },
+      }];
+    }),
   };
 }
 
@@ -109,6 +135,33 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
       map.addSource("cells", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       map.addSource("pbs", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       map.addSource("routes", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      map.addSource("hexagons", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+
+      const tierColor: maplibregl.ExpressionSpecification = [
+        "match", ["get", "zone_tier"],
+        "HighArmedRisk", "#c0392b",
+        "RestrictedRoad", "#e0a63c",
+        "#5b8dd9",
+      ];
+      const covColor: maplibregl.ExpressionSpecification = [
+        "interpolate", ["linear"], ["get", "coverage"],
+        0, "#3a3f4c", 0.35, "#7a5fb0", 0.6, "#2f9e6e", 0.85, "#7ef0c4",
+      ];
+      map.addLayer({
+        id: "hexagons-fill", type: "fill", source: "hexagons",
+        paint: {
+          "fill-color": ["case", ["==", ["get", "solved"], 0], tierColor, covColor],
+          "fill-opacity": ["case", ["==", ["get", "solved"], 0], 0.12, 0.3],
+        },
+      });
+      map.addLayer({
+        id: "hexagons-line", type: "line", source: "hexagons",
+        paint: {
+          "line-color": ["case", ["==", ["get", "solved"], 0], tierColor, covColor],
+          "line-width": 0.8,
+          "line-opacity": 0.6,
+        },
+      });
 
       map.addLayer({
         id: "routes", type: "line", source: "routes",
@@ -154,13 +207,19 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         paint: { "text-color": "#fff", "text-halo-color": "#000", "text-halo-width": 1.5 },
       });
 
-      map.on("click", "cells", (e) => {
+      const cellPopup = (e: maplibregl.MapMouseEvent & { features?: maplibregl.MapGeoJSONFeature[] }) => {
         const p = e.features?.[0]?.properties;
         if (!p) return;
         new maplibregl.Popup({ closeButton: false })
           .setLngLat(e.lngLat)
           .setHTML(`<b>cell ${p.cell_id}</b><br/>tier: ${p.zone_tier}<br/>weighted crimes: ${(+p.demand).toFixed(0)}<br/>coverage: ${(p.coverage * 100).toFixed(0)}%`)
           .addTo(map);
+      };
+      map.on("click", "cells", cellPopup);
+      map.on("click", "hexagons-fill", (e) => {
+        // circle markers render on top; when both layers are hit, let the marker's popup win
+        if (map.queryRenderedFeatures(e.point, { layers: ["cells"] }).length) return;
+        cellPopup(e);
       });
       map.on("click", "pbs", (e) => {
         const p = e.features?.[0]?.properties;
@@ -170,7 +229,7 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
           .setHTML(`<b>${p.name || `PB ${p.pb_id}`}</b><br/>tier: ${p.zone_tier}${p.perimeter ? " · perimeter" : ""}<br/>units: ${p.assigned ? p.unit_types : "—"}`)
           .addTo(map);
       });
-      for (const l of ["cells", "pbs"]) {
+      for (const l of ["cells", "pbs", "hexagons-fill"]) {
         map.on("mouseenter", l, () => (map.getCanvas().style.cursor = "pointer"));
         map.on("mouseleave", l, () => (map.getCanvas().style.cursor = ""));
       }
@@ -182,7 +241,9 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !instance || !map.isStyleLoaded()) return;
-    (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, plan ? cellCoverage(instance, plan.recommended_allocation.assignments) : null));
+    const cov = plan ? cellCoverage(instance, plan.recommended_allocation.assignments) : null;
+    (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, cov));
+    (map.getSource("hexagons") as maplibregl.GeoJSONSource)?.setData(hexagonsGeojson(instance, cov));
     (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbsGeojson(instance, plan));
     (map.getSource("routes") as maplibregl.GeoJSONSource)?.setData(
       plan && showRoutes
@@ -206,6 +267,7 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
     if (!map || !instance) return;
     const onLoad = () => {
       (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, null));
+      (map.getSource("hexagons") as maplibregl.GeoJSONSource)?.setData(hexagonsGeojson(instance, null));
       (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbsGeojson(instance, null));
       if (fittedFor.current !== instance) {
         const lons = instance.microzones.map((c) => c.lon);
@@ -221,7 +283,9 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !map.isStyleLoaded()) return;
-    map.setLayoutProperty("cells", "visibility", showCells ? "visible" : "none");
+    for (const l of ["cells", "hexagons-fill", "hexagons-line"]) {
+      map.setLayoutProperty(l, "visibility", showCells ? "visible" : "none");
+    }
   }, [showCells]);
 
   return <div ref={ref} className="map" />;

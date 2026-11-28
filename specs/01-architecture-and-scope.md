@@ -7,22 +7,22 @@ Over 90% of academic police-patrol optimization models treat resource allocation
 1. **Outlier Monopolization**: A handful of extreme statistical hotspots absorb a disproportionate share of the fleet, stripping ordinary residential and commercial neighborhoods of baseline patrol presence.
 2. **Doctrinal Recklessness**: Placing markers on arbitrary grid centroids or maximizing raw hotspot overlap instructs a lone conventional patrol car (*Radiopatrulha*) to park inside a narrow hillside alley (*viela*) where four-wheeled vehicles cannot maneuver, or inside the interior of a high-risk armed enclave where policing doctrine explicitly forbids isolated entry.
 
-**PatrolOpt** is architected around a foundational separation of concerns:
+**Yama** is architected around a foundational separation of concerns:
 
 > [!IMPORTANT]
 > **Core Principle — Demand vs. Operational Feasibility**
 > **Demand ($D_i$)** measures *where risk, human exposure, and vulnerability exist*.
 > **Operational Feasibility ($J$, `ZoneTier`, `UnitType`)** governs *where and how each class of security unit can legally, physically, and safely operate*.
 
-Instead of naive hotspot stacking, PatrolOpt produces doctrinally valid deployments: containing high-risk perimeters and escape corridors with conventional units, servicing steep/narrow street networks with motorcycle patrols, enforcing minimum force-pairing rules when tactical units are assigned to high-risk zones, and guaranteeing territorial coverage floors across every administrative district.
+Instead of naive hotspot stacking, Yama produces doctrinally valid deployments: containing high-risk perimeters and escape corridors with conventional units, servicing steep/narrow street networks with motorcycle patrols, enforcing minimum force-pairing rules when tactical units are assigned to high-risk zones, and guaranteeing territorial coverage floors across every administrative district.
 
 ---
 
 ## 2. Strategic Design Rationale: Operational Realism over Multi-Scenario CVaR
 
-Early exploratory designs considered modelling demand uncertainty via $K$ bootstrap/time-window scenarios (`(K, |I|)` weight matrices) with worst-case or Conditional Value-at-Risk (CVaR) objectives. PatrolOpt deliberately drops multi-scenario stochastic CVaR optimization inside the search loop to invest engineering budget into **operational doctrine, fleet sizing ($P^*$), dynamic mid-shift redeployment, and clean pre-search shift resolution (`TimeWindow`)**:
+Early exploratory designs considered modelling demand uncertainty via $K$ bootstrap/time-window scenarios (`(K, |I|)` weight matrices) with worst-case or Conditional Value-at-Risk (CVaR) objectives. Yama deliberately drops multi-scenario stochastic CVaR optimization inside the search loop to invest engineering budget into **operational doctrine, fleet sizing ($P^*$), dynamic mid-shift redeployment, and clean pre-search shift resolution (`TimeWindow`)**:
 
-| Dimension | Multi-Scenario Stochastic / CVaR Approach | PatrolOpt Operational-Realism Architecture |
+| Dimension | Multi-Scenario Stochastic / CVaR Approach | Yama Operational-Realism Architecture |
 |---|---|---|
 | **Evaluator Complexity** | $O(K \cdot |\mathcal{N}(j)|)$ array updates + $O(K)$ quickselect/sorting per candidate move | **$O(|\mathcal{N}(j)|)$ scalar float updates** (~20 cells $\to$ single `total_uncovered_risk` accumulator over active `ResolvedProblem`) |
 | **Single-Move Speed in Rust** | Tens to hundreds of microseconds | **Sub-microsecond to low-microsecond** |
@@ -38,7 +38,7 @@ Demand variability and unit contention are still captured cleanly—without scen
 
 ### 2.1 Architectural Separation: `instance.json` `time_windows` vs. `solver-core` `ResolvedProblem`
 
-Diurnal shifts in crime, urban circulation, and road congestion are essential to São Paulo policing, yet evaluating multiple shift scenarios inside local search would reintroduce $O(K)$ array overhead. PatrolOpt resolves this cleanly at the boundary between data serialization and search:
+Diurnal shifts in crime, urban circulation, and road congestion are essential to São Paulo policing, yet evaluating multiple shift scenarios inside local search would reintroduce $O(K)$ array overhead. Yama resolves this cleanly at the boundary between data serialization and search:
 
 - **ETL & Data Artefact (`instance.json`)**: May bundle pre-sliced **`time_windows`** (e.g., `morning_06_12`, `afternoon_12_18`, `evening_18_00`, `late_night_00_06` with `car_travel_multiplier`, `moto_travel_multiplier`, and `metadata.default_time_window`), per-microzone `by_time_window` demand & optional `zone_tier` slices (`weighted_crimes(w)`, diurnal `circulation_poi_norm(w)`), and per-edge `congestion_by_window` overrides determining $t_{ij}(w)$ and $t_{jj'}(w)$. Flat single-window artefacts without `time_windows` remain valid.
 - **Pre-Search Resolution (`solver-core` $\to$ `ResolvedProblem`)**: Prior to constructive search, ILS, or `/rebalance`, `solver-core` takes the parsed `Problem` and the single requested `time_window` (or `hour_of_day`, defaulting to `metadata.default_time_window`) and materializes a flat, immutable **`ResolvedProblem`** containing:
@@ -51,7 +51,7 @@ Diurnal shifts in crime, urban circulation, and road congestion are essential to
 
 ## 3. Target Geography & Data Ecosystem: São Paulo
 
-PatrolOpt targets the **Municipality of São Paulo**, combining public state/municipal open data with street-network routing:
+Yama targets the **Municipality of São Paulo**, combining public state/municipal open data with street-network routing:
 
 ```mermaid
 flowchart LR
