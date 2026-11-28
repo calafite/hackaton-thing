@@ -54,7 +54,7 @@ cd solver && cargo run -p solver-api -- rebalance --instance ../data/processed/i
 # Python ETL — run all before committing
 .venv/bin/pytest -q
 .venv/bin/ruff check etl tests-contract
-.venv/bin/python -m etl.pipeline --region sao-paulo --out data/processed/instance.json
+.venv/bin/python -m etl.pipeline --shift all --routing haversine --out data/processed/instance.json
 .venv/bin/python -m etl.oracle --instance data/processed/instance.small.json   # MIP gap
 
 # Frontend
