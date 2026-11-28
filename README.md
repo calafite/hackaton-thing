@@ -67,9 +67,10 @@ onde o esforço policial é aplicado.
 - **O posicionamento muda os resultados no modelo.** Na instância de São
   Paulo (8.896 áreas, 800 pontos-base candidatos, 284.941 boletins de
   ocorrência sem duplicatas), posicionar uma frota suposta de 120 veículos
-  resulta em 87,1% de cobertura de risco modelada, com tempo médio de resposta
-  modelado de 2,8 minutos, e atende ao mínimo de todos os distritos a partir
-  de 112 veículos. Com 30 veículos, o mesmo modelo cobre 44%.
+  resulta em 35,3% de cobertura de risco modelada, com tempo médio de resposta
+  modelado de 3,8 minutos; com 30 veículos, o mesmo modelo cobre 13,5%. Cada
+  veículo tem alcance útil de cerca de 800 m, então essa frota suposta deixa
+  87 distritos abaixo do mínimo: a frota real de São Paulo é muito maior.
 - **Torna as escolhas visíveis.** Um comandante consegue ver o que um veículo
   a mais acrescenta, quais distritos ficam abaixo do mínimo e o que acontece
   quando unidades ficam indisponíveis.

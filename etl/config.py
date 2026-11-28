@@ -79,14 +79,19 @@ ENCLAVE_BOXES: list[dict] = [
 ]
 ENCLAVE_PERIMETER_M = 300.0
 
+# Coverage reach per unit type. tau_sla_min is the travel time at which coverage
+# halves and t_cutoff_min where it is cut to zero. With the fallback routing
+# (30 km/h, 1.3 detour => ~0.38 km of straight line per car minute; motos 25%
+# faster) these give a useful reach of about 0.8 km (1.0 km tactical) and a hard
+# limit of about 2.5 km. kappa is scaled so the curve keeps its shape.
 UNIT_CATALOG: list[dict] = [
     {
         "unit_type": "StandardPatrol",
         "unit_cost": 1.0,
         "p_max": 0.88,
-        "tau_sla_min": 5.0,
-        "kappa": 1.0,
-        "t_cutoff_min": 12.0,
+        "tau_sla_min": 2.1,
+        "kappa": 2.4,
+        "t_cutoff_min": 6.5,
         "allowed_zone_tiers": ["RegularUrban"],
         "high_risk_min_paired": None,
     },
@@ -94,9 +99,9 @@ UNIT_CATALOG: list[dict] = [
         "unit_type": "MotoPatrol",
         "unit_cost": 0.65,
         "p_max": 0.85,
-        "tau_sla_min": 4.0,
-        "kappa": 1.1,
-        "t_cutoff_min": 10.0,
+        "tau_sla_min": 1.7,
+        "kappa": 2.6,
+        "t_cutoff_min": 5.2,
         "allowed_zone_tiers": ["RegularUrban", "RestrictedRoad"],
         "high_risk_min_paired": None,
     },
@@ -104,9 +109,9 @@ UNIT_CATALOG: list[dict] = [
         "unit_type": "TacticalUnit",
         "unit_cost": 2.2,
         "p_max": 0.92,
-        "tau_sla_min": 6.0,
-        "kappa": 0.9,
-        "t_cutoff_min": 14.0,
+        "tau_sla_min": 2.5,
+        "kappa": 2.2,
+        "t_cutoff_min": 7.0,
         "allowed_zone_tiers": ["RegularUrban", "RestrictedRoad", "HighArmedRisk"],
         "high_risk_min_paired": 2,
     },
@@ -131,7 +136,7 @@ MOTO_TIME_FACTOR = 0.80
 PB_SPACING_KM = 1.4
 PB_TO_PB_NEIGHBORS = 24
 PB_TO_PB_CAP_MIN = 15.0
-TRAVEL_CUTOFF_MIN = 14.0  # max t_cutoff_min across the unit catalog
+TRAVEL_CUTOFF_MIN = 7.0  # max t_cutoff_min across the unit catalog
 GAMMA_PERIMETER = 0.35
 
 REGION_COVERAGE_FLOOR = 0.60
