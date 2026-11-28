@@ -248,18 +248,41 @@ def downsample(instance: dict, max_cells: int = 200, max_pbs: int = 80) -> dict:
             ]
         )
 
-    # PBs are chosen by connectivity, not bounding box: rank by the weighted
-    # demand of selected cells each PB can actually reach in the travel matrix.
+    # PBs are chosen by connectivity, not bounding box: greedy max-coverage
+    # over the selected cells' weighted demand, so every reachable cell keeps
+    # at least one serving PB (equity floors stay achievable in the small
+    # instance) instead of only the dense-core PBs surviving a demand ranking.
     p2c_full = pd.DataFrame(instance["travel_pb_to_cell"])
     demand_of = sub.set_index("cell_id")["weighted_crimes"]
     reach = p2c_full[p2c_full["cell_id"].isin(demand_of.index)].copy()
     reach["w"] = reach["cell_id"].map(demand_of)
-    pb_rank = reach.groupby("pb_id")["w"].sum().sort_values(ascending=False)
+
+    cells_by_pb = reach.groupby("pb_id").apply(
+        lambda g: list(zip(g["cell_id"], g["w"], strict=False)), include_groups=False
+    ).to_dict()
+    uncovered = dict(demand_of)  # cell_id -> demand not yet coverable
+    keep_ids: list[int] = []
+    remaining = set(cells_by_pb)
+    while remaining and len(keep_ids) < max_pbs:
+        best_pb, best_gain, best_total = -1, 0.0, 0.0
+        for pb in remaining:
+            gain, total = 0.0, 0.0
+            for cid, w in cells_by_pb[pb]:
+                total += w
+                if cid in uncovered:
+                    gain += uncovered[cid]
+            if (gain, total) > (best_gain, best_total):
+                best_pb, best_gain, best_total = pb, gain, total
+        if best_pb < 0:
+            break
+        keep_ids.append(best_pb)
+        remaining.discard(best_pb)
+        for cid, _w in cells_by_pb[best_pb]:
+            uncovered.pop(cid, None)
 
     pbs = pd.DataFrame(instance["base_points"])
-    keep_ids = pb_rank.index[:max_pbs]
     keep_pb = pbs[pbs["pb_id"].isin(keep_ids)]
-    if len(keep_pb) < max_pbs:  # pad with nearest-in-space PBs (may be edge-less)
+    if len(keep_pb) < max_pbs:  # pad with unconnected PBs (may be edge-less)
         extra = pbs[~pbs["pb_id"].isin(keep_ids)].head(max_pbs - len(keep_pb))
         keep_pb = pd.concat([keep_pb, extra])
 

@@ -7,10 +7,10 @@ import type { Instance, PlanRequest, PlanResponse, SizingPoint, RegionStats } fr
 
 const T_PEN = 15.0;
 
-const PRESETS: Record<string, { w1: number; w2: number; w3: number; cov: number; resp: number; elbow: number }> = {
-  stable_low_move: { w1: 0.4, w2: 0.3, w3: 0.3, cov: 80, resp: 6.0, elbow: 1.0 },
-  balanced: { w1: 0.35, w2: 0.35, w3: 0.3, cov: 85, resp: 5.0, elbow: 0.8 },
-  max_response: { w1: 0.25, w2: 0.45, w3: 0.3, cov: 90, resp: 4.2, elbow: 0.5 },
+const PRESETS: Record<string, { w1: number; w2: number; w3: number; cov: number; resp: number; elbow: number; lambda2: number }> = {
+  stable_low_move: { w1: 0.4, w2: 0.3, w3: 0.3, cov: 80, resp: 6.0, elbow: 1.0, lambda2: 2.0 },
+  balanced: { w1: 0.35, w2: 0.35, w3: 0.3, cov: 85, resp: 5.0, elbow: 0.8, lambda2: 1.5 },
+  max_response: { w1: 0.25, w2: 0.45, w3: 0.3, cov: 90, resp: 4.2, elbow: 0.5, lambda2: 1.0 },
 };
 
 interface Edge { cell: number; car: number; moto: number; gamma: number }
@@ -80,10 +80,29 @@ export function solveLocal(inst: Instance, req: PlanRequest): PlanResponse {
     return (unitsInRegion.get(r) ?? 0) + add <= cap;
   };
 
+  // Deficit-aware weights: cells in regions below their coverage floor get a
+  // gain multiplier so the greedy serves equity floors instead of only chasing
+  // the densest demand (specs/04 equity doctrine). Recomputed per iteration —
+  // selection-only; all reported metrics use raw demand.
+  const EQUITY_BETA = 3 * preset.lambda2;  // floor-penalty weight scaled per preset (specs/06 §4)
+  const cellRegion = inst.microzones.map((c) => regionIx.get(c.region_id)!);
+  const gainW = new Array<number>(nCells).fill(0);
+  const refreshWeights = () => {
+    const cov = new Array<number>(regionIds.length).fill(0);
+    for (let i = 0; i < nCells; i++) cov[cellRegion[i]] += demand[i] * (1 - uncovered[i]);
+    const boost = regionIds.map((rid, r) => {
+      const f = floor.get(rid) ?? 0;
+      if (f <= 0 || regionDemand[r] <= 0) return 1;
+      const frac = cov[r] / regionDemand[r];
+      return 1 + EQUITY_BETA * Math.max(0, f - frac) / f;
+    });
+    for (let i = 0; i < nCells; i++) gainW[i] = demand[i] * boost[cellRegion[i]];
+  };
+
   const blockGain = (j: number, type: string, b: number) =>
     edges[j].reduce((acc, e) => {
       const { p } = kernel(j, type, e);
-      return acc + demand[e.cell] * uncovered[e.cell] * (1 - Math.pow(1 - p, b));
+      return acc + gainW[e.cell] * uncovered[e.cell] * (1 - Math.pow(1 - p, b));
     }, 0);
 
   const place = (j: number, type: string) => {
@@ -103,6 +122,7 @@ export function solveLocal(inst: Instance, req: PlanRequest): PlanResponse {
 
   interface Cand { j: number; type: string; block: number; gain: number }
   const cands: Cand[] = [];
+  refreshWeights();
   inst.base_points.forEach((pb, j) => {
     const b = Math.max(1, pb.min_paired_units);
     for (const type of pb.allowed_unit_types) {
@@ -117,6 +137,7 @@ export function solveLocal(inst: Instance, req: PlanRequest): PlanResponse {
   if (pBusy > 0) curvePts.push({ p: pBusy, sol: [] });
 
   while (used < availCap) {
+    refreshWeights();
     let best: Cand | null = null;
     for (const c of cands) {
       c.gain = blockGain(c.j, c.type, c.block);

@@ -93,28 +93,14 @@ function routesGeojson(inst: Instance, plan: PlanResponse, maxRoutes: number) {
 export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const fitted = useRef(false);
+  const fittedFor = useRef<Instance | null>(null);
 
   useEffect(() => {
     if (!ref.current || mapRef.current) return;
     const map = new maplibregl.Map({
       container: ref.current,
-      style: {
-        version: 8,
-        sources: {
-          base: {
-            type: "raster",
-            tiles: [
-              "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-              "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-              "https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
-            ],
-            tileSize: 256,
-            attribution: "© OpenStreetMap contributors © CARTO",
-          },
-        },
-        layers: [{ id: "base", type: "raster", source: "base" }],
-      },
+      // keyless OSM vector tiles (openfreemap.org) — CARTO raster is key-gated now
+      style: "https://tiles.openfreemap.org/styles/dark",
       center: [-46.63, -23.55],
       zoom: 9.6,
     });
@@ -162,7 +148,7 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         layout: {
           "text-field": ["to-string", ["get", "assigned"]],
           "text-size": 11,
-          "text-font": ["Open Sans Bold"],
+          "text-font": ["Noto Sans Bold"],
           "text-offset": [0, -1.4],
         },
         paint: { "text-color": "#fff", "text-halo-color": "#000", "text-halo-width": 1.5 },
@@ -203,14 +189,14 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         ? routesGeojson(instance, plan, maxRoutes)
         : { type: "FeatureCollection", features: [] },
     );
-    if (!fitted.current) {
+    if (fittedFor.current !== instance) {
       const lons = instance.microzones.map((c) => c.lon);
       const lats = instance.microzones.map((c) => c.lat);
       map.fitBounds(
         [[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]],
         { padding: 60, duration: 800 },
       );
-      fitted.current = true;
+      fittedFor.current = instance;
     }
   }, [instance, plan, showRoutes, maxRoutes]);
 
@@ -221,11 +207,11 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
     const onLoad = () => {
       (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, null));
       (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbsGeojson(instance, null));
-      if (!fitted.current) {
+      if (fittedFor.current !== instance) {
         const lons = instance.microzones.map((c) => c.lon);
         const lats = instance.microzones.map((c) => c.lat);
         map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 60 });
-        fitted.current = true;
+        fittedFor.current = instance;
       }
     };
     if (map.isStyleLoaded()) onLoad();

@@ -63,6 +63,7 @@ export default function App() {
       const check = checkInstance(raw);
       if (!check.ok) {
         setRunError(`invalid instance — ${check.errors[0]}${check.errors.length > 1 ? ` (+${check.errors.length - 1} more; ask the assistant)` : ""}`);
+        return;
       }
       loadInstance(raw as Instance, file.name, file.name);
     } catch (e) {
@@ -107,8 +108,11 @@ export default function App() {
       />
       <main className="center">
         <MapView instance={instance} plan={plan} showRoutes={showRoutes} showCells={showCells} maxRoutes={maxRoutes} />
+        <div className="map-guide"><b>{instance ? "Your patrol planning map" : "Start with a sample on the left"}</b><p>{plan ? "Bright mint dots show higher modeled coverage; dim dots show gaps. Larger colored markers are assigned teams. Click any dot for details." : "Choose a dataset, set your available units, then create a plan. Small dots are areas to protect; gray markers are possible patrol locations."}</p><span>Teams: green = standard · cyan = motorcycle · purple = tactical</span></div>
         <div className="map-overlay">
-          <label><input type="checkbox" checked={showRoutes} onChange={(e) => setShowRoutes(e.target.checked)} /> coverage routes</label>
+          <label><input type="checkbox" checked={showRoutes} onChange={(e) => setShowRoutes(e.target.checked)} /> Show response links</label>
+          <p className="help">Lines connect teams to areas they can serve. They are not road routes or relocation directions.</p>
+          {plan && <p className="help"><b>Do more teams help?</b> The curve shows coverage as units are added. Where it flattens, extra teams add less coverage. The dashed marker shows the suggested fleet.</p>}
           {plan && (
             <CurveChart curve={plan.sizing_curve} recommended={plan.recommended_p} elbow={plan.elbow_p} />
           )}

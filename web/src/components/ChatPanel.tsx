@@ -22,6 +22,13 @@ const WELCOME: Msg = {
 function answer(q: string, inst: Instance | null, plan: PlanResponse | null): string {
   const s = q.toLowerCase();
 
+  if (/coverage/.test(s) && !/floor/.test(s)) return "Coverage is the model’s estimate of how much weighted demand the assigned teams can serve. Higher is better, but 90% coverage does not mean 90% of crimes will be prevented, or 90% of land is protected. Look at the district breakdown too: a high average can hide areas with little coverage.";
+  if (/explain my result/.test(s)) {
+    if (!plan) return "Choose a sample on the left and click Create patrol plan. Then I can explain your numbers.";
+    const point = plan.sizing_curve.find((x) => x.p === plan.recommended_p);
+    return `The plan suggests ${plan.recommended_p} units. It estimates ${point?.pct_risk_covered.toFixed(1)}% modeled risk coverage and ${point?.mean_response_time_min.toFixed(1)} minutes average response. ${point?.equity_floors_met ? "Every district meets its minimum coverage target." : "Some districts remain below their minimum coverage targets, even if the citywide number looks good."} ${plan.recommendation_basis === "sla_target_met" ? "This tested fleet meets all service targets." : "The recommendation uses the point where extra units bring smaller gains; not all service targets were met."} These are model estimates, not guarantees. Browser-demo results are not production solver recommendations.`;
+  }
+
   if (/convert|format|schema|schema v1|my instance|checklist|required/.test(s)) {
     return CONVERSION_CHECKLIST + "\n\nUpload your JSON via the left panel — I'll flag contract violations.";
   }
@@ -116,6 +123,7 @@ export function ChatPanel({ instance, plan }: Props) {
         ))}
         <div ref={endRef} />
       </div>
+      <div className="quick-questions">{["Explain my result", "What does coverage mean?", "What does cost mean?", "Worst regions", "Convert my instance"].map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}</div>
       <div className="chat-input">
         <textarea
           value={input}
