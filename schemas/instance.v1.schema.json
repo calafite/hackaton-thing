@@ -32,7 +32,33 @@
         "region_name": { "type": "string" },
         "data_source": { "type": "string" },
         "synthetic_fallback_used": { "type": "boolean" },
-        "demand_epsilon_base": { "type": "number", "minimum": 0 }
+        "demand_epsilon_base": { "type": "number", "minimum": 0 },
+        "default_time_window": { "type": ["string", "null"] }
+      }
+    },
+    "time_windows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "start_hour",
+          "end_hour",
+          "day_type",
+          "car_travel_multiplier",
+          "moto_travel_multiplier"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "start_hour": { "type": "integer", "minimum": 0, "maximum": 23 },
+          "end_hour": { "type": "integer", "minimum": 0, "maximum": 24 },
+          "day_type": { "type": "string", "enum": ["all", "weekday", "weekend"] },
+          "car_travel_multiplier": { "type": "number", "exclusiveMinimum": 0 },
+          "moto_travel_multiplier": { "type": "number", "exclusiveMinimum": 0 }
+        }
       }
     },
     "unit_catalog": {
@@ -122,7 +148,22 @@
           "pop_density_norm": { "type": "number", "minimum": 0, "maximum": 1 },
           "pop_age_norm": { "type": "number", "minimum": 0, "maximum": 1 },
           "circulation_poi_norm": { "type": "number", "minimum": 0, "maximum": 1 },
-          "vulnerability_norm": { "type": "number", "minimum": 0, "maximum": 1 }
+          "vulnerability_norm": { "type": "number", "minimum": 0, "maximum": 1 },
+          "by_time_window": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "weighted_crimes": { "type": "number", "minimum": 0 },
+                "circulation_poi_norm": { "type": "number", "minimum": 0, "maximum": 1 },
+                "zone_tier": {
+                  "type": "string",
+                  "enum": ["RegularUrban", "RestrictedRoad", "HighArmedRisk"]
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -180,7 +221,11 @@
           "cell_id": { "type": "integer", "minimum": 0 },
           "car_minutes": { "type": "number", "minimum": 0 },
           "moto_minutes": { "type": "number", "minimum": 0 },
-          "perimeter_factor": { "type": "number", "minimum": 0 }
+          "perimeter_factor": { "type": "number", "minimum": 0 },
+          "congestion_by_window": {
+            "type": "object",
+            "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
+          }
         }
       }
     },
@@ -199,7 +244,11 @@
           "from_pb_id": { "type": "integer", "minimum": 0 },
           "to_pb_id": { "type": "integer", "minimum": 0 },
           "car_minutes": { "type": "number", "minimum": 0 },
-          "moto_minutes": { "type": "number", "minimum": 0 }
+          "moto_minutes": { "type": "number", "minimum": 0 },
+          "congestion_by_window": {
+            "type": "object",
+            "additionalProperties": { "type": "number", "exclusiveMinimum": 0 }
+          }
         }
       }
     }

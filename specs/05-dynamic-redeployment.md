@@ -4,7 +4,16 @@
 
 A static shift plan (`POST /plan`) is optimal only until the first emergency calls arrive. Once the shift is underway, dispatching patrol units to active incidents removes them from preventive patrol and opens **coverage holes** (*buracos de cobertura*) in their home sectors—especially when units from Zone A are pulled across boundaries into Zone B.
 
-At that moment, the optimization problem transitions from static facility location into **Dynamic Coverage Maintenance (Dynamic Redeployment)**, analogous to modern EMS ambulance and fire-service dispatch management.
+At that moment, the optimization problem transitions from static facility location into **Dynamic Coverage Maintenance (Dynamic Redeployment)**, analogous to modern EMS ambulance and fire-service dispatch management. Crucially, both the risk exposed by an incident hole and the minutes required to reposition a backup unit depend on the **active time of day** (e.g., `18:30` evening gridlock vs. `02:30` overnight free-flow).
+
+### 1.1 Time-Aware Context Resolution (`time_window` / `hour_of_day`)
+
+`POST /rebalance` accepts optional `time_window` (catalog ID) and/or `hour_of_day` (`0..23`) parameters describing the live operational clock when an incident occurs:
+
+- **Resolution precedence**: Explicit `time_window` $\to$ matching `TimeWindow` for `hour_of_day` $\to$ `instance.metadata.default_time_window` $\to$ unscaled `1.0x` baseline when `time_windows` is absent (rejecting unknown IDs, unmatched hours, or conflicting `(time_window, hour_of_day)` pairs with HTTP `422`; echoing the active window ID in `meta.time_window`).
+- **Active-hour `ResolvedProblem` materialization**: Before evaluating moves, `solver-core` materializes `ResolvedProblem` for the resolved window $w$ ([06-engine-api-and-ui-presets.md](06-engine-api-and-ui-presets.md) §1.1), updating:
+  1. **Active coverage holes**: microzone demand $D_i^{(w)}$ (from `by_time_window` `weighted_crimes` and `circulation_poi_norm` overrides), active `zone_tier` overrides, and congestion-scaled response probabilities $p_{ij,t}^{(w)}$.
+  2. **Real active-hour reposition times**: Base-to-Base travel matrix $t_{\text{pb}}^{(w)}$ scaled by `car_travel_multiplier` (`StandardPatrol` / `TacticalUnit`) or `moto_travel_multiplier` (`MotoPatrol`), governing `max_reposition_minutes`, the transit penalty $\lambda_{\text{dist}}$, and reported `relocations[].transit_minutes`.
 
 ---
 
@@ -41,21 +50,21 @@ stateDiagram-v2
 
 If the backend simply re-ran static `/plan` from scratch over the remaining $|U_{\text{avail}}|$ units after every theft report, a single incident in Zona Sul could trigger a cascading chain reaction relocating 12 patrol cars across São Paulo. Crews would spend their shift driving between Base Points instead of patrolling, burning fuel and frustrating commanders.
 
-To enforce **operational inertia (hysteresis)** and ensure rebalancing never needlessly dislodges the entire fleet, `/rebalance` minimizes uncovered risk and regional inequity jointly with **explicit per-minute transit and fixed per-unit move costs** relative to current positions $x^{\text{curr}} = (x_u^{\text{curr}})_{u \in U_{\text{avail}}}$:
+To enforce **operational inertia (hysteresis)** and ensure rebalancing never needlessly dislodges the entire fleet, `/rebalance` minimizes active-window uncovered risk and regional inequity jointly with **explicit active-hour per-minute transit and fixed per-unit move costs** relative to current positions $x^{\text{curr}} = (x_u^{\text{curr}})_{u \in U_{\text{avail}}}$:
 
-$$\min_{x \in \mathcal{X}_{\text{dyn}}(x^{\text{curr}})} \; J_{\text{rebal}}(x) := \underbrace{F_{\text{static}}(x)}_{\substack{\text{UncoveredRisk}(x) \\ + \text{EquityPenalty}(x)}} + \underbrace{\lambda_{\text{dist}} \sum_{u \in U_{\text{avail}}} t_{\text{pb}}\!\left(x_u^{\text{curr}}, x_u\right)}_{\substack{\text{fuel + transit time} \\ \text{out of preventive patrol}}} + \underbrace{\lambda_{\text{switch}} \sum_{u \in U_{\text{avail}}} \mathbb{I}\!\left(x_u \neq x_u^{\text{curr}}\right)}_{\substack{\text{fixed dispatch friction} \\ \text{of moving a crew}}}$$
+$$\min_{x \in \mathcal{X}_{\text{dyn}}^{(w)}(x^{\text{curr}})} \; J_{\text{rebal}}^{(w)}(x) := \underbrace{F_{\text{static}}^{(w)}(x)}_{\substack{\text{UncoveredRisk}^{(w)}(x) \\ + \text{EquityPenalty}^{(w)}(x)}} + \underbrace{\lambda_{\text{dist}} \sum_{u \in U_{\text{avail}}} t_{\text{pb}}^{(w)}\!\left(x_u^{\text{curr}}, x_u\right)}_{\substack{\text{active-hour fuel + transit time} \\ \text{out of preventive patrol}}} + \underbrace{\lambda_{\text{switch}} \sum_{u \in U_{\text{avail}}} \mathbb{I}\!\left(x_u \neq x_u^{\text{curr}}\right)}_{\substack{\text{fixed dispatch friction} \\ \text{of moving a crew}}}$$
 
 ### Term Roles & Dimensional Scaling
-- **$F_{\text{static}}(x)$**: Evaluates uncovered composite demand $\sum_{i \in I} D_i (1 - C_i(x))$ plus regional equity penalties using **only** `Available` units (`BusyOnIncident` units contribute $0$).
-- **$t_{\text{pb}}(x_u^{\text{curr}}, x_u)$**: Precomputed road travel time in minutes from unit $u$'s current Base Point to candidate Base Point $x_u$ ($t_{\text{pb}}(j, j) = 0$).
-- **$\lambda_{\text{dist}} \ge 0$**: Explicit per-minute transit penalty (scaled internally by mean per-unit demand share $\bar{D}_u = D_{\text{total}} / \max(1, |U_{\text{shift}}|)$ so preset values remain dimensionless across small and large cities). Directly prices lost preventive availability while a unit is in transit.
-- **$\lambda_{\text{switch}} \ge 0$**: Explicit fixed move cost per relocated unit (also scaled by $\bar{D}_u$). Suppresses trivial 1–2 block micro-adjustments and prevents churning unaffected units even when $K_{\max} > 1$.
+- **$F_{\text{static}}^{(w)}(x)$**: Evaluates uncovered composite demand $\sum_{i \in I} D_i^{(w)} (1 - C_i^{(w)}(x))$ plus regional equity penalties using **only** `Available` units (`BusyOnIncident` units contribute $0$), using the resolved `TimeWindow` $w$'s microzone demand overrides ($D_i^{(w)}$), active `zone_tier` rules, and congestion-scaled coverage effectiveness $p_{ij,t}^{(w)}$.
+- **$t_{\text{pb}}^{(w)}(x_u^{\text{curr}}, x_u)$**: Active-hour road travel time in minutes from unit $u$'s current Base Point to candidate Base Point $x_u$, scaled by the active window's vehicle-class multiplier ($t_{\text{pb},\text{mode}(u)}^{\text{base}}(x_u^{\text{curr}}, x_u) \cdot m_{\text{travel}}(\text{type}(u), w)$, with $t_{\text{pb}}^{(w)}(j, j) = 0$).
+- **$\lambda_{\text{dist}} \ge 0$**: Explicit per-minute transit penalty (scaled internally by mean active-window per-unit demand share $\bar{D}_u^{(w)} = D_{\text{total}}^{(w)} / \max(1, |U_{\text{shift}}|)$ so preset values remain dimensionless across small and large cities and across shifts). Directly prices lost preventive availability while a unit is stuck in active-hour traffic.
+- **$\lambda_{\text{switch}} \ge 0$**: Explicit fixed move cost per relocated unit (also scaled by $\bar{D}_u^{(w)}$). Suppresses trivial 1–2 block micro-adjustments and prevents churning unaffected units even when $K_{\max} > 1$.
 
 ---
 
 ## 4. Three Hard Operational Constraints
 
-Working in tandem with the explicit transit ($\lambda_{\text{dist}} \cdot t_{\text{pb}}$) and fixed move ($\lambda_{\text{switch}}$) costs in $J_{\text{rebal}}(x)$, `/rebalance` enforces three hard feasibility gates directly inside the search neighborhood $\mathcal{X}_{\text{dyn}}(x^{\text{curr}})$ so that rebalancing never dislodges the entire fleet:
+Working in tandem with the explicit transit ($\lambda_{\text{dist}} \cdot t_{\text{pb}}^{(w)}$) and fixed move ($\lambda_{\text{switch}}$) costs in $J_{\text{rebal}}^{(w)}(x)$, `/rebalance` enforces three hard feasibility gates directly inside the search neighborhood $\mathcal{X}_{\text{dyn}}^{(w)}(x^{\text{curr}})$ so that rebalancing never dislodges the entire fleet:
 
 ### Constraint 1 — Movement Budget (`max_relocations`)
 At most $K_{\max}$ available units may change Base Points in response to an event:
@@ -66,24 +75,25 @@ $$\sum_{u \in U_{\text{avail}}} \mathbb{I}\!\left(x_u \neq x_u^{\text{curr}}\rig
 - **Effect**: Guarantees dispatchers receive a concise, human-actionable radio directive (e.g., *"Move RP-104 from Praça da Árvore to Av. Jabaquara; move Moto-12 to Rua Vergueiro"*) rather than a fleet-wide shuffle, while $\lambda_{\text{switch}}$ ensures even that small budget is only used when each move yields net gain above its fixed dispatch cost.
 
 ### Constraint 2 — Maximum Reposition Radius (`max_reposition_minutes`)
-No available unit may drive longer than $T_{\text{reposition}}^{\max}$ minutes solely to backfill temporary preventive coverage:
+No available unit may drive longer than $T_{\text{reposition}}^{\max}$ **active-hour congested minutes** solely to backfill temporary preventive coverage:
 
-$$\forall u \in U_{\text{avail}}: \quad x_u \neq x_u^{\text{curr}} \implies t_{\text{pb}}\!\left(x_u^{\text{curr}}, x_u\right) \le \text{max\_reposition\_minutes}$$
+$$\forall u \in U_{\text{avail}}: \quad x_u \neq x_u^{\text{curr}} \implies t_{\text{pb}}^{(w)}\!\left(x_u^{\text{curr}}, x_u\right) \le \text{max\_reposition\_minutes}$$
 
 - **Typical value**: `8.0` minutes (`5.0` min in *Stable / Low Movement*, `12.0` min in *Maximum Response*).
-- **Computational bonus**: Pre-filtering candidate targets per unit $u$ to $\mathcal{R}(u) = \{ j \in J : t_{\text{pb}}(x_u^{\text{curr}}, j) \le \text{max\_reposition\_minutes} \land \text{type}(u) \in \text{allowed}[j] \}$ shrinks each unit's search domain from $|J| \approx 1{,}000$ down to ~15–30 nearby Base Points.
+- **Time-aware traffic discipline**: Because $t_{\text{pb}}^{(w)}$ uses the active window's `car_travel_multiplier` and `moto_travel_multiplier`, a cross-sector `StandardPatrol` transfer taking `6.0 min` overnight stretches to `9.3 min` during `evening_rush` (`1.55x`) and is automatically blocked by an `8.0 min` cap—preventing cruisers from wasting half a shift in rush-hour gridlock—while a nearby `MotoPatrol` (`1.20x`, `7.2 min`) remains eligible. All emitted `relocations[].transit_minutes` and `total_transit_minutes` report this active-hour $t_{\text{pb}}^{(w)}$.
+- **Computational bonus**: Pre-filtering candidate targets per unit $u$ to $\mathcal{R}^{(w)}(u) = \{ j \in J : t_{\text{pb}}^{(w)}(x_u^{\text{curr}}, j) \le \text{max\_reposition\_minutes} \land \text{type}(u) \in \text{allowed}_w[j] \}$ shrinks each unit's search domain from $|J| \approx 1{,}000$ down to ~15–30 nearby Base Points.
 
 ### Constraint 3 — Hysteresis Gain Trigger (`min_gain_threshold`)
-Before committing any movement, let $x^{\text{curr}}$ be the zero-move baseline (all `Available` units remain where they are) and $x^*$ be the best candidate found subject to Constraints 1 & 2. Define the fraction of total city demand risk recovered by $x^*$:
+Before committing any movement, let $x^{\text{curr}}$ be the zero-move baseline (all `Available` units remain where they are) and $x^*$ be the best candidate found subject to Constraints 1 & 2. Define the fraction of total active-window city demand risk recovered by $x^*$:
 
-$$\Delta \text{PctRiskRecovered} = 100 \times \frac{\text{UncoveredRisk}(x^{\text{curr}}) - \text{UncoveredRisk}(x^*)}{D_{\text{total}}}$$
+$$\Delta \text{PctRiskRecovered} = 100 \times \frac{\text{UncoveredRisk}^{(w)}(x^{\text{curr}}) - \text{UncoveredRisk}^{(w)}(x^*)}{D_{\text{total}}^{(w)}}$$
 
-And define the fraction of the newly opened **incident coverage hole** recovered (when `prior_uncovered_risk` before the incident is supplied or computed from the pre-incident positions of busy units):
+And define the fraction of the newly opened **incident coverage hole** recovered (when `prior_uncovered_risk` before the incident is supplied or computed from the pre-incident positions of busy units under the same window $w$):
 
-$$\text{PctHoleRecovered} = 100 \times \frac{\text{UncoveredRisk}(x^{\text{curr}}) - \text{UncoveredRisk}(x^*)}{\max\!\left(\varepsilon, \; \text{UncoveredRisk}(x^{\text{curr}}) - \text{UncoveredRisk}(x^{\text{pre\_incident}})\right)}$$
+$$\text{PctHoleRecovered} = 100 \times \frac{\text{UncoveredRisk}^{(w)}(x^{\text{curr}}) - \text{UncoveredRisk}^{(w)}(x^*)}{\max\!\left(\varepsilon, \; \text{UncoveredRisk}^{(w)}(x^{\text{curr}}) - \text{UncoveredRisk}^{(w)}(x^{\text{pre\_incident}})\right)}$$
 
 If **either**:
-1. Net hysteresis objective does not strictly improve ($J_{\text{rebal}}(x^*) \ge J_{\text{rebal}}(x^{\text{curr}})$—meaning coverage/equity gains fail to outweigh the explicit transit $\lambda_{\text{dist}}$ and fixed move $\lambda_{\text{switch}}$ costs), **or**
+1. Net hysteresis objective does not strictly improve ($J_{\text{rebal}}^{(w)}(x^*) \ge J_{\text{rebal}}^{(w)}(x^{\text{curr}})$—meaning coverage/equity gains fail to outweigh the active-hour transit $\lambda_{\text{dist}}$ and fixed move $\lambda_{\text{switch}}$ costs), **or**
 2. $\Delta \text{PctRiskRecovered} < \text{min\_gain\_threshold\_pct}$ (e.g., `< 0.7%` citywide risk in `balanced`, or hole already buffered by an overlapping backup unit),
 
 then the solver **rejects all moves** and returns $x^{\text{curr}}$ (`rebalance_triggered: false`, `relocations: []`, `total_transit_minutes: 0.0`).
@@ -92,7 +102,7 @@ then the solver **rejects all moves** and returns $x^{\text{curr}}$ (`rebalance_
 
 ## 5. Doctrinal Safety Invariants During Redeployment
 
-Every `/rebalance` output must preserve all static policing doctrine invariants from [03-operational-doctrine.md](03-operational-doctrine.md):
+Every `/rebalance` output must preserve all static policing doctrine invariants from [03-operational-doctrine.md](03-operational-doctrine.md) under the active `TimeWindow`'s resolved `zone_tier` rules:
 
 1. **No Orphaned Tactical Units in `HighArmedRisk`**:
    - If two `TacticalUnit` squads are stationed at an interior `HighArmedRisk` Base Point $j$ (`min_paired_units == 2`) and **one** of them transitions to `BusyOnIncident` elsewhere, the remaining lone `TacticalUnit` violates `min_paired_units >= 2`!
@@ -100,3 +110,5 @@ Every `/rebalance` output must preserve all static policing doctrine invariants 
    - Conversely, `/rebalance` may never pull 1 of 2 paired `Available` tactical units out of a `HighArmedRisk` PB while leaving its partner behind alone.
 2. **Capacity Caps (`max_units_pb`)**:
    - `BusyOnIncident` units are physically at their incident scene, not occupying stand curb capacity at their previous Base Point, so `max_units_pb[j]` counts currently `Available` units assigned to $j$.
+3. **Time-Window Doctrinal Escalations (`by_time_window.zone_tier`)**:
+   - If the active `TimeWindow` escalates a microzone/interior Base Point to `RestrictedRoad` or `HighArmedRisk` (e.g., transitioning into `late_night`), `ResolvedProblem` enforces the stricter `allowed_unit_types_w[j]` and `min_paired_units_w[j]` constraints—treating withdrawal or pairing of any now-ineligible `Available` unit as a mandatory safety relocation.
