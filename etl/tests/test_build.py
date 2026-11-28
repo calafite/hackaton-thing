@@ -84,3 +84,36 @@ def test_unit_catalog_declares_fleet_counts() -> None:
     partial = config.unit_catalog({"MotoPatrol": 3})
     assert [u["available_units"] for u in partial] == [0, 3, 0]
     assert "available_units" not in config.UNIT_CATALOG[0]
+
+
+def test_stacking_capacity_follows_local_demand() -> None:
+    cells = pd.DataFrame(
+        {
+            "cell_id": [0, 1, 2, 3],
+            "weighted_crimes": [900.0, 50.0, 5.0, 1.0],
+            "pop_density_norm": [1.0, 0.5, 0.1, 0.0],
+        }
+    )
+    pbs = pd.DataFrame({"pb_id": [0, 1, 2, 3], "max_units": [1, 1, 1, 2]})
+    pb_to_cell = pd.DataFrame(
+        {
+            "pb_id": [0, 1, 2, 3, 3],
+            "cell_id": [0, 1, 2, 3, 0],
+            "car_minutes": [1.0, 1.0, 1.0, 1.0, 9.0],
+        }
+    )
+    out = build.stacking_capacity(pbs, pb_to_cell, cells)
+    caps = dict(zip(out["pb_id"], out["max_units"], strict=True))
+    assert caps[0] == 4  # hottest surroundings host the most vehicles
+    assert caps[0] >= caps[1] >= caps[2] >= caps[3] >= 2
+    assert list(pbs["max_units"]) == [1, 1, 1, 2]  # input frame untouched
+
+
+def test_synthetic_instance_is_schema_valid() -> None:
+    from etl import schema
+    from etl.sources import synthetic
+
+    instance = synthetic.generate(seed=1)
+    schema.validate(instance)
+    assert instance["metadata"]["reference_fleet_size"] >= 1
+    assert all(pb["max_units"] >= 2 for pb in instance["base_points"])

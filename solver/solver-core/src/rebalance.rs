@@ -15,6 +15,7 @@ use crate::model::{
     SCHEMA_VERSION, UnitState,
 };
 use crate::problem::{Problem, T_PEN};
+use crate::reach;
 
 const ALGO: &str = "greedy_best_improvement";
 /// Below this `q = 1 - p` the incremental division is abandoned for a full recompute.
@@ -387,7 +388,13 @@ pub fn rebalance(
     let params = request.resolved_params()?;
     let window =
         instance.resolve_time_window(request.time_window.as_deref(), request.hour_of_day)?;
-    let problem = Problem::build_for_window(instance, &params, window)?;
+    // Reach scales with the whole fleet in the request state (available + busy).
+    let reference = reach::reference_fleet_size(instance, request.overrides.as_ref())?;
+    let fleet = u32::try_from(request.units.len())
+        .unwrap_or(u32::MAX)
+        .max(1);
+    let scale = reach::reach_scale(reference, fleet, &params);
+    let problem = Problem::build_scaled(instance, &params, window, scale)?;
     let p = &problem;
     let built = Instant::now();
     let nt = p.n_unit_types();
@@ -671,7 +678,7 @@ pub fn rebalance(
     } else {
         "no_improving_move"
     };
-    let summary = if triggered {
+    let mut summary = if triggered {
         format!(
             "Rebalance: move {} unit(s) ({:.1} min total transit) to lift risk coverage from {:.1}% to {:.1}% ({} busy, pre-incident {:.1}%).",
             relocations.len(),
@@ -690,8 +697,13 @@ pub fn rebalance(
             trigger_reason.replace('_', " ")
         )
     };
+    if let Some(note) = reach::banner_note(scale, reference, fleet) {
+        summary.push(' ');
+        summary.push_str(&note);
+    }
 
     let mut extra = Map::new();
+    reach::insert_meta(&mut extra, p, reference, fleet);
     extra.insert("algo".into(), json!(ALGO));
     extra.insert("summary".into(), json!(summary));
     extra.insert("warnings".into(), json!(warnings));

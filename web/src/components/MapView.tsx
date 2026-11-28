@@ -7,7 +7,7 @@ import { cellCoverage } from "../localSolver";
 import { unitTypeLabel, zoneTierLabel } from "../displayLabels";
 
 const TYPE_COLOR: Record<string, string> = {
-  StandardPatrol: "#2f9e6e",
+  StandardPatrol: "#d9ffe9",
   MotoPatrol: "#2fb1c9",
   TacticalUnit: "#a04fd4",
 };
@@ -20,33 +20,47 @@ interface Props {
   maxRoutes: number;
 }
 
+const hasHexagon = (c: Instance["microzones"][number]) => !!c.h3_index && isValidCell(c.h3_index);
+
+// Demand shown as colour strength: sqrt-scaled against the instance's P95 so a
+// few extreme cells do not wash out the rest.
+function demandIntensity(inst: Instance): number[] {
+  const sorted = inst.microzones.map((c) => c.weighted_crimes).sort((a, b) => a - b);
+  const p95 = sorted[Math.floor(0.95 * (sorted.length - 1))] || 1;
+  return inst.microzones.map((c) => Math.min(1, Math.sqrt(c.weighted_crimes / p95)));
+}
+
+// Point markers only for cells that cannot be drawn as a hexagon.
 function cellsGeojson(inst: Instance, cov: ReturnType<typeof cellCoverage> | null) {
   const uncovered = cov?.uncovered;
+  const intensity = demandIntensity(inst);
   return {
     type: "FeatureCollection" as const,
-    features: inst.microzones.map((c, i) => ({
+    features: inst.microzones.flatMap((c, i) => hasHexagon(c) ? [] : [{
       type: "Feature" as const,
       geometry: { type: "Point" as const, coordinates: [c.lon, c.lat] },
       properties: {
         cell_id: c.cell_id,
         zone_tier: c.zone_tier,
         demand: c.weighted_crimes,
+        intensity: intensity[i],
         coverage: uncovered ? 1 - uncovered[i] : 0,
         solved: cov ? 1 : 0,
       },
-    })),
+    }]),
   };
 }
 
 // h3-js returns [lat, lng] pairs; GeoJSON polygons need [lng, lat] closed rings
 function hexagonsGeojson(inst: Instance, cov: ReturnType<typeof cellCoverage> | null) {
   const uncovered = cov?.uncovered;
+  const intensity = demandIntensity(inst);
   return {
     type: "FeatureCollection" as const,
     features: inst.microzones.flatMap((c, i) => {
       // synthetic instances use placeholder indexes like "synthetic"; invalid cells would throw in cellToBoundary
-      if (!c.h3_index || !isValidCell(c.h3_index)) return [];
-      const ring = cellToBoundary(c.h3_index).map(([lat, lng]) => [lng, lat] as [number, number]);
+      if (!hasHexagon(c)) return [];
+      const ring = cellToBoundary(c.h3_index!).map(([lat, lng]) => [lng, lat] as [number, number]);
       ring.push(ring[0]);
       return [{
         type: "Feature" as const,
@@ -55,6 +69,7 @@ function hexagonsGeojson(inst: Instance, cov: ReturnType<typeof cellCoverage> | 
           cell_id: c.cell_id,
           zone_tier: c.zone_tier,
           demand: c.weighted_crimes,
+          intensity: intensity[i],
           coverage: uncovered ? 1 - uncovered[i] : 0,
           solved: cov ? 1 : 0,
         },
@@ -102,7 +117,7 @@ function pbsGeojson(inst: Instance, plan: PlanResponse | null) {
 }
 
 function routesGeojson(inst: Instance, plan: PlanResponse, maxRoutes: number) {
-  const cov = cellCoverage(inst, plan.recommended_allocation.assignments);
+  const cov = cellCoverage(inst, plan.recommended_allocation.assignments, plan.meta);
   const pbOf = new Map(inst.base_points.map((p) => [p.pb_id, p]));
   const demand = inst.microzones.map((c) => c.weighted_crimes);
   const order = inst.microzones
@@ -173,19 +188,24 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         "interpolate", ["linear"], ["get", "coverage"],
         0, "#3a3f4c", 0.35, "#7a5fb0", 0.6, "#2f9e6e", 0.85, "#7ef0c4",
       ];
+      // HighArmedRisk hexagons keep their tier colour once a plan is shown; the
+      // cell marker on top still carries the coverage colour.
+      const keepsTier: maplibregl.ExpressionSpecification = [
+        "any", ["==", ["get", "solved"], 0], ["==", ["get", "zone_tier"], "HighArmedRisk"],
+      ];
       map.addLayer({
         id: "hexagons-fill", type: "fill", source: "hexagons",
         paint: {
-          "fill-color": ["case", ["==", ["get", "solved"], 0], tierColor, covColor],
-          "fill-opacity": ["case", ["==", ["get", "solved"], 0], 0.12, 0.3],
+          "fill-color": ["case", keepsTier, tierColor, covColor],
+          "fill-opacity": ["interpolate", ["linear"], ["get", "intensity"], 0, 0.04, 1, 0.62],
         },
       });
       map.addLayer({
         id: "hexagons-line", type: "line", source: "hexagons",
         paint: {
-          "line-color": ["case", ["==", ["get", "solved"], 0], tierColor, covColor],
+          "line-color": ["case", keepsTier, tierColor, covColor],
           "line-width": 0.8,
-          "line-opacity": 0.6,
+          "line-opacity": ["interpolate", ["linear"], ["get", "intensity"], 0, 0.2, 1, 0.7],
         },
       });
 
@@ -200,8 +220,8 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
       map.addLayer({
         id: "cells", type: "circle", source: "cells",
         paint: {
-          "circle-radius": ["interpolate", ["linear"], ["get", "demand"], 0, 2, 800, 7],
-          "circle-opacity": 0.85,
+          "circle-radius": 4,
+          "circle-opacity": ["interpolate", ["linear"], ["get", "intensity"], 0, 0.15, 1, 0.9],
           "circle-stroke-width": 0.4,
           "circle-stroke-color": "#0b0d11",
           "circle-color": [
@@ -215,10 +235,22 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
       map.addLayer({
         id: "pbs", type: "circle", source: "pbs",
         paint: {
-          "circle-radius": ["interpolate", ["linear"], ["get", "assigned"], 0, 4, 1, 7, 4, 10],
+          // unassigned PBs stay small and faint so dense instances remain readable
+          // radius follows zoom so staffed PBs do not swamp the city-wide view
+          "circle-radius": [
+            "interpolate", ["linear"], ["zoom"],
+            9, ["step", ["get", "assigned"], 1.2, 1, 3, 2, 3.5, 3, 4, 4, 4.5],
+            13, ["step", ["get", "assigned"], 2, 1, 7, 2, 8, 3, 9, 4, 10],
+          ],
           "circle-color": ["get", "unit_color"],
-          "circle-stroke-width": ["case", ["==", ["get", "perimeter"], 1], 2.4, 1.1],
-          "circle-stroke-color": ["case", ["==", ["get", "perimeter"], 1], "#f1c40f", "#0b0d11"],
+          "circle-opacity": ["case", ["==", ["get", "assigned"], 0], 0.6, 1],
+          "circle-stroke-width": [
+            "interpolate", ["linear"], ["zoom"],
+            9, ["case", ["==", ["get", "assigned"], 0], ["get", "perimeter"], ["==", ["get", "perimeter"], 1], 1.2, 0.8],
+            13, ["case", ["==", ["get", "assigned"], 0], ["get", "perimeter"], ["==", ["get", "perimeter"], 1], 2.4, 1.4],
+          ],
+          // staffed PBs get a white ring for contrast; an empty perimeter PB keeps its yellow outline
+          "circle-stroke-color": ["case", ["==", ["get", "assigned"], 0], "#f1c40f", "#ffffff"],
         },
       });
       map.addLayer({
@@ -254,10 +286,18 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         id: "units-point", type: "circle", source: "units",
         filter: ["!", ["has", "point_count"]],
         paint: {
-          "circle-radius": ["interpolate", ["linear"], ["get", "assigned"], 0, 4, 1, 7, 4, 10],
+          "circle-radius": [
+            "interpolate", ["linear"], ["zoom"],
+            9, ["step", ["get", "assigned"], 1.2, 1, 3, 2, 3.5, 3, 4, 4, 4.5],
+            13, ["step", ["get", "assigned"], 2, 1, 7, 2, 8, 3, 9, 4, 10],
+          ],
           "circle-color": ["get", "unit_color"],
-          "circle-stroke-width": ["case", ["==", ["get", "perimeter"], 1], 2.4, 1.1],
-          "circle-stroke-color": ["case", ["==", ["get", "perimeter"], 1], "#f1c40f", "#0b0d11"],
+          "circle-stroke-width": [
+            "interpolate", ["linear"], ["zoom"],
+            9, ["case", ["==", ["get", "perimeter"], 1], 1.2, 0.8],
+            13, ["case", ["==", ["get", "perimeter"], 1], 2.4, 1.4],
+          ],
+          "circle-stroke-color": "#ffffff",
         },
       });
       map.addLayer({
@@ -265,7 +305,7 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         filter: ["!", ["has", "point_count"]],
         layout: {
           "text-field": ["to-string", ["get", "assigned"]],
-          "text-size": 11,
+          "text-size": ["interpolate", ["linear"], ["zoom"], 9, 8, 13, 11],
           "text-font": ["Noto Sans Bold"],
           "text-offset": [0, -1.4],
         },
@@ -323,7 +363,7 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !instance || !map.isStyleLoaded()) return;
-    const cov = plan ? cellCoverage(instance, plan.recommended_allocation.assignments) : null;
+    const cov = plan ? cellCoverage(instance, plan.recommended_allocation.assignments, plan.meta) : null;
     (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, cov));
     (map.getSource("hexagons") as maplibregl.GeoJSONSource)?.setData(hexagonsGeojson(instance, cov));
     const pbData = pbsGeojson(instance, plan);

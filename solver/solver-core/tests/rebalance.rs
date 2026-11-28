@@ -116,7 +116,8 @@ fn small_fleet(inst: &Instance, preset: Preset, n: usize, n_busy: usize) -> Vec<
 /// Checks every invariant of a response against the instance and request.
 fn check(inst: &Instance, request: &RebalanceRequest, resp: &RebalanceResponse) {
     let params = request.resolved_params().unwrap();
-    let p = Problem::build(inst, &params).unwrap();
+    let scale = resp.meta.extra["reach_scale"].as_f64().unwrap();
+    let p = Problem::build_scaled(inst, &params, None, scale).unwrap();
     let by_id: HashMap<&str, &UnitStatus> = request
         .units
         .iter()
@@ -411,6 +412,7 @@ fn tiny() -> Instance {
         schema: 1,
         metadata: Metadata {
             default_time_window: None,
+            reference_fleet_size: None,
             instance_id: "tiny".into(),
             region_name: "test".into(),
             data_source: "unit-test".into(),

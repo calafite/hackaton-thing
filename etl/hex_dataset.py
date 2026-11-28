@@ -189,6 +189,7 @@ def aggregate(df: pd.DataFrame, grid: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
              .drop_duplicates("bo").set_index("h3"))
     out["n_ocorrencias"] = bos.groupby(level=0).size()
     out["peso_severidade"] = bos.groupby(level=0)["peso_natureza"].sum()
+    out["n_favela"] = bos["tipolocal"].isin(config.FAVELA_TIPOLOCAIS).groupby(level=0).sum()
     for band in [*TIME_BANDS, "incerta"]:
         b = bos[bos["faixa"] == band]
         out[f"n_{band}"] = b.groupby(level=0).size()

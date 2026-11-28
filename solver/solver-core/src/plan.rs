@@ -13,6 +13,7 @@ use crate::model::{
     SCHEMA_VERSION, SizingPoint,
 };
 use crate::problem::{Problem, T_PEN};
+use crate::reach;
 use crate::solvers::{Algo, Budget, COV_EPS, DEFAULT_BUDGET_MS, sweep};
 
 /// Every deployable unit is placed.
@@ -100,6 +101,47 @@ fn unplaced_reason(st: &State, limits: &Limits) -> String {
     }
 }
 
+/// Total shift fleet used for the reach scale: deployable + busy units, at
+/// least 1. Mirrors the fleet resolution in `plan` (request pool > instance
+/// counts > `p_max` only) from the raw catalog, because the scale is needed
+/// before the `Problem` exists; malformed requests are rejected by `plan`.
+fn fleet_for_reach(instance: &Instance, request: &PlanRequest) -> u32 {
+    let p_busy = u32::try_from(request.busy_units.len()).unwrap_or(u32::MAX);
+    let max_avail = request.p_max.saturating_sub(p_busy);
+    let busy_of = |name: &str| {
+        request
+            .busy_units
+            .iter()
+            .filter(|b| b.unit_type == name)
+            .count() as u64
+    };
+    let catalog = &instance.unit_catalog;
+    let pool_sum: Option<u64> = if let Some(pool) = &request.fleet_pool {
+        Some(
+            catalog
+                .iter()
+                .map(|u| {
+                    let n = pool.get(&u.unit_type).copied().unwrap_or(0);
+                    u64::from(n).saturating_sub(busy_of(&u.unit_type))
+                })
+                .sum(),
+        )
+    } else if catalog.iter().any(|u| u.available_units.is_some()) {
+        Some(
+            catalog
+                .iter()
+                .map(|u| {
+                    u64::from(u.available_units.unwrap_or(0)).saturating_sub(busy_of(&u.unit_type))
+                })
+                .sum(),
+        )
+    } else {
+        None
+    };
+    let deployable = pool_sum.map_or(max_avail, |s| s.min(u64::from(max_avail)) as u32);
+    deployable.saturating_add(p_busy).max(1)
+}
+
 /// Computes the sizing curve `P = max(1, P_busy) ..= p_max` and the
 /// recommended allocation, which deploys every unit that still adds coverage. `instance` is the resolved artefact (the API layer
 /// resolves `instance_ref` / inline `instance`). Deterministic given
@@ -127,7 +169,14 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
 
     let window =
         instance.resolve_time_window(request.time_window.as_deref(), request.hour_of_day)?;
-    let problem = Problem::build_for_window(instance, &params, window)?;
+    // One reach scale for the whole request, from the total shift fleet
+    // (deployable + busy): every point of the sizing curve is evaluated with
+    // that same kernel, so the curve answers "what do fewer of *these* units
+    // cover", not "what would a smaller fleet with wider beats cover".
+    let reference = reach::reference_fleet_size(instance, request.overrides.as_ref())?;
+    let reach_fleet = fleet_for_reach(instance, request);
+    let scale = reach::reach_scale(reference, reach_fleet, &params);
+    let problem = Problem::build_scaled(instance, &params, window, scale)?;
     let n_types = problem.n_unit_types();
     let p_max = request.p_max;
     if p_max == 0 {
@@ -257,6 +306,7 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
     } else {
         max_avail
     };
+    debug_assert_eq!(reach_fleet, (deployable + p_busy).max(1));
     let mut budget = Budget::from_ms(budget_ms);
     let result = sweep(
         &problem,
@@ -438,9 +488,14 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
         ));
     }
     banner.push_str(&format!(" Diminishing returns start at {elbow_p} units."));
+    if let Some(note) = reach::banner_note(scale, reference, reach_fleet) {
+        banner.push(' ');
+        banner.push_str(&note);
+    }
 
     let mut extra = Map::new();
     extra.insert("instance_id".into(), json!(problem.instance_id));
+    reach::insert_meta(&mut extra, &problem, reference, reach_fleet);
     extra.insert("warnings".into(), json!(warnings));
     extra.insert("objective".into(), json!(rec.objective));
     extra.insert(
@@ -477,6 +532,19 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
     }
     extra.insert("p_busy".into(), json!(p_busy));
     extra.insert("placed_units".into(), json!(placed));
+    // Per-cell coverage of the recommended allocation, in instance microzone
+    // order, so clients can draw the solver's own numbers.
+    let mut uncovered = vec![1.0_f64; problem.n_cells()];
+    for pl in &placements {
+        for edge in problem.coverage(pl.unit_type as usize, pl.pb as usize) {
+            uncovered[edge.cell as usize] *= edge.q.powi(pl.count as i32);
+        }
+    }
+    let cell_coverage: Vec<f64> = uncovered
+        .iter()
+        .map(|u| ((1.0 - u) * 1e4).round() / 1e4)
+        .collect();
+    extra.insert("cell_coverage".into(), json!(cell_coverage));
     extra.insert("unit_counts".into(), Value::Object(unit_counts));
     extra.insert("budget_ms".into(), json!(budget_ms));
     extra.insert("work_used".into(), json!(budget.used()));

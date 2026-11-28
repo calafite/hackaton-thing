@@ -289,7 +289,18 @@ function round3(v: number): number {
 
 // Client-side per-cell coverage for the map: applies assigned units' kernels
 // over the sparse travel pairs and records each cell's argmax contributor.
-export function cellCoverage(inst: Instance, assignments: { unit_type: string; pb_id: number }[]) {
+// `meta` is the plan response meta: the Rust solver reports the reach scale it
+// applied (fleet-dependent reach) and the per-cell coverage it computed, so the
+// map shows the solver's numbers instead of re-deriving them.
+export function cellCoverage(
+  inst: Instance,
+  assignments: { unit_type: string; pb_id: number }[],
+  meta?: Record<string, unknown>,
+) {
+  const scale = typeof meta?.reach_scale === "number" && meta.reach_scale > 0 ? meta.reach_scale : 1;
+  const solverCoverage = Array.isArray(meta?.cell_coverage) && meta.cell_coverage.length === inst.microzones.length
+    ? (meta.cell_coverage as number[])
+    : null;
   const specOf = new Map(inst.unit_catalog.map((u) => [u.unit_type, u]));
   const pbIdx = new Map(inst.base_points.map((p, j) => [p.pb_id, j]));
   const cellIdx = new Map(inst.microzones.map((c, i) => [c.cell_id, i]));
@@ -297,13 +308,14 @@ export function cellCoverage(inst: Instance, assignments: { unit_type: string; p
   const bestP = new Array<number>(inst.microzones.length).fill(0);
   const bestPb = new Array<number>(inst.microzones.length).fill(-1);
   const bestT = new Array<number>(inst.microzones.length).fill(Infinity);
-  const pbEdges = new Map<number, { i: number; p: number; t: number }[]>();
+  const pbEdges = new Map<string, { i: number; p: number; t: number }[]>();
 
   for (const a of assignments) {
     const j = pbIdx.get(a.pb_id);
     const u = specOf.get(a.unit_type);
     if (j === undefined || !u) continue;
-    let list = pbEdges.get(j);
+    const key = `${j}:${a.unit_type}`;
+    let list = pbEdges.get(key);
     if (!list) {
       list = [];
       for (const tp of inst.travel_pb_to_cell) {
@@ -311,19 +323,22 @@ export function cellCoverage(inst: Instance, assignments: { unit_type: string; p
         const i = cellIdx.get(tp.cell_id);
         if (i === undefined) continue;
         const t = a.unit_type === "MotoPatrol" ? tp.moto_minutes : tp.car_minutes;
-        if (t > u.t_cutoff_min) continue;
+        if (t > u.t_cutoff_min * scale) continue;
         const tier = inst.microzones[i].zone_tier;
         if (tp.perimeter_factor >= 1 && !u.allowed_zone_tiers.includes(tier)) continue;
-        const p = u.p_max * tp.perimeter_factor / (1 + Math.exp(u.kappa * (t - u.tau_sla_min)));
+        const p = u.p_max * tp.perimeter_factor / (1 + Math.exp((u.kappa / scale) * (t - u.tau_sla_min * scale)));
         if (p > 0) list.push({ i, p, t });
       }
-      pbEdges.set(j, list);
+      pbEdges.set(key, list);
     }
     for (const e of list) {
       unc[e.i] *= 1 - e.p;
       if (e.p > bestP[e.i]) { bestP[e.i] = e.p; bestPb[e.i] = a.pb_id; }
       if (e.t < bestT[e.i]) bestT[e.i] = e.t;
     }
+  }
+  if (solverCoverage) {
+    for (let i = 0; i < unc.length; i++) unc[i] = 1 - Math.min(1, Math.max(0, solverCoverage[i]));
   }
   return { uncovered: unc, bestPb, bestT, bestP };
 }

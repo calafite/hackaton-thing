@@ -9,6 +9,7 @@ pub mod eval;
 pub mod model;
 pub mod plan;
 pub mod problem;
+pub mod reach;
 pub mod rebalance;
 pub mod solvers;
 

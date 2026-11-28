@@ -107,6 +107,7 @@ fn tiny() -> Instance {
         schema: 1,
         metadata: Metadata {
             default_time_window: None,
+            reference_fleet_size: None,
             instance_id: "tiny".into(),
             region_name: "test".into(),
             data_source: "unit-test".into(),
@@ -286,7 +287,9 @@ fn coverage_kernel_respects_doctrine() {
     assert_eq!(cells(std, 1), vec![0, 1]);
     assert_eq!(cells(tac, 1), vec![0, 1, 2]);
     let e = problem.coverage(std, 1)[1];
-    assert!((e.p - 0.88 * 0.35 / (1.0 + (3.0f64 - 5.0).exp())).abs() < 1e-12);
+    let avail = problem.cell_avail[1];
+    assert!(avail > 0.0 && avail <= 1.0);
+    assert!((e.p - avail * 0.88 * 0.35 / (1.0 + (3.0f64 - 5.0).exp())).abs() < 1e-12);
 
     // PB 102 (interior high-risk): tactical only, in pairs.
     assert!(cells(std, 2).is_empty() && cells(moto, 2).is_empty());
