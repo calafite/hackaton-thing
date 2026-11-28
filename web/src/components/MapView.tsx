@@ -1,10 +1,13 @@
 import { useEffect, useRef } from "react";
-import maplibregl from "maplibre-gl";
+import * as maplibregl from "maplibre-gl";
+import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { cellToBoundary, isValidCell } from "h3-js";
 import type { Instance, PlanResponse } from "../types";
 import { cellCoverage } from "../localSolver";
 import { unitTypeLabel, zoneTierLabel } from "../displayLabels";
+
+maplibregl.setWorkerUrl(workerUrl);
 
 const TYPE_COLOR: Record<string, string> = {
   StandardPatrol: "#d9ffe9",
