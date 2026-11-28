@@ -68,24 +68,36 @@ function pbsGeojson(inst: Instance, plan: PlanResponse | null) {
   for (const a of plan?.recommended_allocation.assignments ?? []) {
     byPb.set(a.pb_id, [...(byPb.get(a.pb_id) ?? []), a.unit_type]);
   }
+  const features = inst.base_points.map((pb) => {
+    const types = byPb.get(pb.pb_id) ?? [];
+    const counts: Record<string, number> = {};
+    for (const type of types) counts[type] = (counts[type] ?? 0) + 1;
+    return {
+      type: "Feature" as const,
+      geometry: { type: "Point" as const, coordinates: [pb.lon, pb.lat] },
+      properties: {
+        pb_id: pb.pb_id,
+        name: pb.name,
+        zone_tier: pb.zone_tier,
+        perimeter: pb.is_perimeter_access ? 1 : 0,
+        assigned: types.length,
+        n_std: counts.StandardPatrol ?? 0,
+        n_moto: counts.MotoPatrol ?? 0,
+        n_tac: counts.TacticalUnit ?? 0,
+        unit_types: types.map(unitTypeLabel).join(", "),
+        unit_color: types.length ? (TYPE_COLOR[types[0]] ?? "#888") : "#8a90a0",
+      },
+    };
+  });
   return {
-    type: "FeatureCollection" as const,
-    features: inst.base_points.map((pb) => {
-      const types = byPb.get(pb.pb_id) ?? [];
-      return {
-        type: "Feature" as const,
-        geometry: { type: "Point" as const, coordinates: [pb.lon, pb.lat] },
-        properties: {
-          pb_id: pb.pb_id,
-          name: pb.name,
-          zone_tier: pb.zone_tier,
-          perimeter: pb.is_perimeter_access ? 1 : 0,
-          assigned: types.length,
-          unit_types: types.map(unitTypeLabel).join(", "),
-          unit_color: types.length ? (TYPE_COLOR[types[0]] ?? "#888") : "#8a90a0",
-        },
-      };
-    }),
+    unassigned: {
+      type: "FeatureCollection" as const,
+      features: plan ? features.filter((f) => f.properties.assigned === 0) : features,
+    },
+    assigned: {
+      type: "FeatureCollection" as const,
+      features: plan ? features.filter((f) => f.properties.assigned > 0) : [],
+    },
   };
 }
 
@@ -135,6 +147,19 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
     map.on("load", () => {
       map.addSource("cells", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       map.addSource("pbs", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+      map.addSource("units", {
+        type: "geojson",
+        data: { type: "FeatureCollection", features: [] },
+        cluster: true,
+        clusterMaxZoom: 13,
+        clusterRadius: 50,
+        clusterProperties: {
+          units: ["+", ["get", "assigned"]],
+          std: ["+", ["get", "n_std"]],
+          moto: ["+", ["get", "n_moto"]],
+          tac: ["+", ["get", "n_tac"]],
+        },
+      });
       map.addSource("routes", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
       map.addSource("hexagons", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
 
@@ -197,8 +222,48 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         },
       });
       map.addLayer({
-        id: "pbs-label", type: "symbol", source: "pbs",
-        filter: [">=", ["get", "assigned"], 1],
+        id: "units-cluster", type: "circle", source: "units",
+        filter: ["has", "point_count"],
+        paint: {
+          "circle-radius": ["step", ["get", "units"], 14, 50, 18, 200, 24, 1000, 30],
+          "circle-color": [
+            "case",
+            ["all", [">=", ["get", "std"], ["get", "moto"]], [">=", ["get", "std"], ["get", "tac"]]],
+            TYPE_COLOR.StandardPatrol,
+            [">=", ["get", "moto"], ["get", "tac"]],
+            TYPE_COLOR.MotoPatrol,
+            TYPE_COLOR.TacticalUnit,
+          ],
+          "circle-opacity": 0.85,
+          "circle-stroke-width": 1.5,
+          "circle-stroke-color": "#0b0d11",
+        },
+      });
+      map.addLayer({
+        id: "units-cluster-count", type: "symbol", source: "units",
+        filter: ["has", "point_count"],
+        layout: {
+          "text-field": ["number-format", ["get", "units"], { locale: "pt-BR" }],
+          "text-size": 12,
+          "text-font": ["Noto Sans Bold"],
+          "text-offset": [0, -1.4],
+          "text-allow-overlap": true,
+        },
+        paint: { "text-color": "#fff", "text-halo-color": "#000", "text-halo-width": 1.5 },
+      });
+      map.addLayer({
+        id: "units-point", type: "circle", source: "units",
+        filter: ["!", ["has", "point_count"]],
+        paint: {
+          "circle-radius": ["interpolate", ["linear"], ["get", "assigned"], 0, 4, 1, 7, 4, 10],
+          "circle-color": ["get", "unit_color"],
+          "circle-stroke-width": ["case", ["==", ["get", "perimeter"], 1], 2.4, 1.1],
+          "circle-stroke-color": ["case", ["==", ["get", "perimeter"], 1], "#f1c40f", "#0b0d11"],
+        },
+      });
+      map.addLayer({
+        id: "units-point-label", type: "symbol", source: "units",
+        filter: ["!", ["has", "point_count"]],
         layout: {
           "text-field": ["to-string", ["get", "assigned"]],
           "text-size": 11,
@@ -216,21 +281,34 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
           .setHTML(`<b>Célula ${p.cell_id}</b><br/>Classificação: ${zoneTierLabel(String(p.zone_tier))}<br/>Ocorrências ponderadas: ${(+p.demand).toFixed(0)}<br/>Cobertura: ${(p.coverage * 100).toFixed(0)}%`)
           .addTo(map);
       };
-      map.on("click", "cells", cellPopup);
-      map.on("click", "hexagons-fill", (e) => {
-        // circle markers render on top; when both layers are hit, let the marker's popup win
-        if (map.queryRenderedFeatures(e.point, { layers: ["cells"] }).length) return;
-        cellPopup(e);
-      });
-      map.on("click", "pbs", (e) => {
+      const pbPopup = (e: maplibregl.MapMouseEvent & { features?: maplibregl.MapGeoJSONFeature[] }) => {
         const p = e.features?.[0]?.properties;
         if (!p) return;
         new maplibregl.Popup()
           .setLngLat(e.lngLat)
           .setHTML(`<b>${p.name || `PB ${p.pb_id}`}</b><br/>Classificação: ${zoneTierLabel(String(p.zone_tier))}${p.perimeter ? " · acesso pelo perímetro" : ""}<br/>Unidades: ${p.assigned ? p.unit_types : "—"}`)
           .addTo(map);
+      };
+      const markerLayers = ["units-point", "units-cluster", "pbs"];
+      map.on("click", "cells", (e) => {
+        if (map.queryRenderedFeatures(e.point, { layers: markerLayers }).length) return;
+        cellPopup(e);
       });
-      for (const l of ["cells", "pbs", "hexagons-fill"]) {
+      map.on("click", "hexagons-fill", (e) => {
+        // circle markers render on top; when both layers are hit, let the marker's popup win
+        if (map.queryRenderedFeatures(e.point, { layers: ["cells", ...markerLayers] }).length) return;
+        cellPopup(e);
+      });
+      map.on("click", "pbs", pbPopup);
+      map.on("click", "units-point", pbPopup);
+      map.on("click", "units-cluster", async (e) => {
+        const feature = e.features?.[0];
+        const clusterId = Number(feature?.properties?.cluster_id);
+        if (!feature || !Number.isFinite(clusterId) || feature.geometry.type !== "Point") return;
+        const zoom = await (map.getSource("units") as maplibregl.GeoJSONSource).getClusterExpansionZoom(clusterId);
+        map.easeTo({ center: feature.geometry.coordinates as [number, number], zoom });
+      });
+      for (const l of ["cells", "pbs", "units-cluster", "units-point", "units-point-label", "hexagons-fill"]) {
         map.on("mouseenter", l, () => (map.getCanvas().style.cursor = "pointer"));
         map.on("mouseleave", l, () => (map.getCanvas().style.cursor = ""));
       }
@@ -245,7 +323,10 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
     const cov = plan ? cellCoverage(instance, plan.recommended_allocation.assignments) : null;
     (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, cov));
     (map.getSource("hexagons") as maplibregl.GeoJSONSource)?.setData(hexagonsGeojson(instance, cov));
-    (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbsGeojson(instance, plan));
+    const pbData = pbsGeojson(instance, plan);
+    (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbData.unassigned);
+    (map.getSource("units") as maplibregl.GeoJSONSource)?.setData(pbData.assigned);
+    map.setLayerZoomRange("pbs", plan ? 12 : 0, 24);
     (map.getSource("routes") as maplibregl.GeoJSONSource)?.setData(
       plan && showRoutes
         ? routesGeojson(instance, plan, maxRoutes)
@@ -269,7 +350,10 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
     const onLoad = () => {
       (map.getSource("cells") as maplibregl.GeoJSONSource)?.setData(cellsGeojson(instance, null));
       (map.getSource("hexagons") as maplibregl.GeoJSONSource)?.setData(hexagonsGeojson(instance, null));
-      (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbsGeojson(instance, null));
+      const pbData = pbsGeojson(instance, null);
+      (map.getSource("pbs") as maplibregl.GeoJSONSource)?.setData(pbData.unassigned);
+      (map.getSource("units") as maplibregl.GeoJSONSource)?.setData(pbData.assigned);
+      map.setLayerZoomRange("pbs", 0, 24);
       if (fittedFor.current !== instance) {
         const lons = instance.microzones.map((c) => c.lon);
         const lats = instance.microzones.map((c) => c.lat);
