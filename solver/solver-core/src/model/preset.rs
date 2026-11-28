@@ -45,10 +45,34 @@ pub struct PresetParams {
     pub max_reposition_minutes: f64,
     /// `tau_gain`: minimum citywide risk recovered (pct points) to trigger moves.
     pub min_gain_threshold_pct: f64,
+    /// Demand-driven workload `beta >= 0`: single-unit coverage of cell `i` is
+    /// multiplied by `min(1, (1 + beta) / (1 + beta * D_i / mean_D))`; 0 disables it.
+    #[serde(default = "default_workload_beta")]
+    pub workload_beta: f64,
+    /// Clamp of the fleet-dependent reach scale `sqrt(reference_fleet / fleet)`.
+    #[serde(default = "default_reach_scale_min")]
+    pub reach_scale_min: f64,
+    #[serde(default = "default_reach_scale_max")]
+    pub reach_scale_max: f64,
 }
 
 pub const DEFAULT_ALPHA_DENS: f64 = 0.65;
 pub const DEFAULT_ALPHA_AGE: f64 = 0.35;
+pub const DEFAULT_WORKLOAD_BETA: f64 = 0.5;
+pub const DEFAULT_REACH_SCALE_MIN: f64 = 0.5;
+pub const DEFAULT_REACH_SCALE_MAX: f64 = 2.0;
+
+fn default_workload_beta() -> f64 {
+    DEFAULT_WORKLOAD_BETA
+}
+
+fn default_reach_scale_min() -> f64 {
+    DEFAULT_REACH_SCALE_MIN
+}
+
+fn default_reach_scale_max() -> f64 {
+    DEFAULT_REACH_SCALE_MAX
+}
 
 impl Preset {
     pub const ALL: [Preset; 3] = [Preset::StableLowMove, Preset::Balanced, Preset::MaxResponse];
@@ -107,6 +131,9 @@ impl Preset {
             max_relocations: k_max,
             max_reposition_minutes: t_repo,
             min_gain_threshold_pct: tau_gain,
+            workload_beta: DEFAULT_WORKLOAD_BETA,
+            reach_scale_min: DEFAULT_REACH_SCALE_MIN,
+            reach_scale_max: DEFAULT_REACH_SCALE_MAX,
         }
     }
 }
@@ -149,6 +176,9 @@ impl PresetParams {
                 "lambda_switch" => &mut self.lambda_switch,
                 "max_reposition_minutes" | "t_reposition_max" => &mut self.max_reposition_minutes,
                 "min_gain_threshold_pct" | "tau_gain" => &mut self.min_gain_threshold_pct,
+                "workload_beta" => &mut self.workload_beta,
+                "reach_scale_min" => &mut self.reach_scale_min,
+                "reach_scale_max" => &mut self.reach_scale_max,
                 "max_relocations" | "k_max" => {
                     self.max_relocations = value
                         .as_u64()
@@ -191,6 +221,9 @@ impl PresetParams {
             ("lambda_switch", self.lambda_switch),
             ("max_reposition_minutes", self.max_reposition_minutes),
             ("min_gain_threshold_pct", self.min_gain_threshold_pct),
+            ("workload_beta", self.workload_beta),
+            ("reach_scale_min", self.reach_scale_min),
+            ("reach_scale_max", self.reach_scale_max),
         ];
         for (name, v) in fields {
             if !v.is_finite() || v < 0.0 {
@@ -203,6 +236,12 @@ impl PresetParams {
             return Err(SolveError::InvalidRequest(format!(
                 "parameter 'sla_min_coverage_pct' must be <= 100, got {}",
                 self.sla_min_coverage_pct
+            )));
+        }
+        if self.reach_scale_min <= 0.0 || self.reach_scale_min > self.reach_scale_max {
+            return Err(SolveError::InvalidRequest(format!(
+                "parameters need 0 < reach_scale_min <= reach_scale_max, got [{}, {}]",
+                self.reach_scale_min, self.reach_scale_max
             )));
         }
         Ok(())

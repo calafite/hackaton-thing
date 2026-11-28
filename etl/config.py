@@ -136,7 +136,17 @@ MOTO_TIME_FACTOR = 0.80
 PB_SPACING_KM = 1.4
 PB_TO_PB_NEIGHBORS = 24
 PB_TO_PB_CAP_MIN = 15.0
-TRAVEL_CUTOFF_MIN = 7.0  # max t_cutoff_min across the unit catalog
+# The solver widens each vehicle's reach when the fleet is smaller than
+# REFERENCE_FLEET_SIZE (reach scale = sqrt(reference / fleet), capped at
+# REACH_SCALE_MAX), so travel pairs must extend to the widest scaled cutoff.
+REFERENCE_FLEET_SIZE = 3000  # fleet at which the catalog reach applies (order of São Paulo's real fleet)
+REACH_SCALE_MAX = 2.0
+TRAVEL_CUTOFF_MIN = 7.0 * REACH_SCALE_MAX  # max t_cutoff_min across the catalog x widest scale
+
+# Vehicles a base point may host, by the demand it serves: quantile cut points of
+# local demand (crime x population density within STACK_RADIUS_MIN) -> max_units.
+STACK_RADIUS_MIN = 2.1
+STACK_QUANTILES: list[tuple[float, int]] = [(0.5, 2), (0.8, 3), (1.0, 4)]
 GAMMA_PERIMETER = 0.35
 
 REGION_COVERAGE_FLOOR = 0.60

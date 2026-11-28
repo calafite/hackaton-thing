@@ -195,6 +195,7 @@ export function LeftPanel(p: Props) {
           <details><summary>Detalhamento por setor</summary><p className="help">Cobertura comparada com a meta mínima de cada setor.</p>
             {p.plan.recommended_allocation.per_region.map((r) => <div className="district-row" key={r.region_id}><b>{p.instance?.regions.find((x) => x.region_id === r.region_id)?.name ?? r.region_id}</b><span>{r.coverage_pct.toFixed(1)}% coberto · meta {r.floor_pct.toFixed(0)}%</span><span className={r.floor_met ? "positive" : "warn"}>{r.floor_met ? "Meta atingida" : "Abaixo da meta"}</span></div>)}
           </details>
+          {typeof p.plan.meta.reach_scale === "number" && Math.abs(p.plan.meta.reach_scale - 1) > 0.01 && <p className="help">Alcance de cada veículo {p.plan.meta.reach_scale > 1 ? "ampliado" : "reduzido"} {p.plan.meta.reach_scale.toLocaleString("pt-BR", { maximumFractionDigits: 2 })}× porque a frota informada é {p.plan.meta.reach_scale > 1 ? "menor" : "maior"} que a frota de referência do conjunto de dados{typeof p.plan.meta.reference_fleet_size === "number" ? ` (${p.plan.meta.reference_fleet_size.toLocaleString("pt-BR")} veículos)` : ""}. Com menos veículos, cada um cobre uma área maior, com tempos de deslocamento mais longos.</p>}
           <details><summary>Detalhes técnicos do resultado</summary><p className="help">{planSummary(p.plan)}</p><div className="kv"><span>Método</span><b>{p.plan.meta.algo}</b></div><div className="kv"><span>Tempo de cálculo</span><b>{p.plan.meta.elapsed_ms} ms</b></div></details>
         </section>
       )}
