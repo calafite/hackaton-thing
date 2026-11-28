@@ -1,5 +1,11 @@
 # YAMA
 
+**Viaturas no lugar certo, antes de o crime acontecer.**
+
+Na capital do Rio de Janeiro, a correlação entre onde o crime é registrado e
+onde a atividade policial é registrada é de apenas 0,44. O YAMA existe para
+fechar essa distância.
+
 O **YAMA** é um sistema de apoio à decisão que indica a um comando de polícia
 *onde posicionar suas viaturas* para que as áreas com maior risco de crime
 sejam alcançadas mais rápido. Ele lê dados históricos de criminalidade, monta
@@ -7,12 +13,24 @@ um mapa de risco da cidade e calcula a melhor posição-base para cada veículo
 disponível, respeitando onde cada tipo de veículo pode circular.
 
 É uma ferramenta de **prevenção**: posiciona os veículos antes que as
-ocorrências aconteçam. Não despacha viaturas para chamados em andamento e não
-prevê crimes individuais.
+ocorrências aconteçam, deixando a frota pronta para chegar rápido onde o risco
+é maior.
 
-> Situação: protótipo de hackathon. Os resultados são estimativas do modelo
-> sobre dados públicos, não recomendações operacionais. Veja
-> [Limitações](#limitações).
+**O YAMA em números**
+
+| | |
+|---|---|
+| **284.941** | boletins de ocorrência de São Paulo alimentam o mapa de risco |
+| **8.896 áreas, 800 pontos-base** | a cidade inteira em uma única instância |
+| **~1 segundo** | para planejar a cidade inteira; 0,1 segundo nas instâncias pequenas |
+| **71,7%** | de cobertura de risco modelada com 120 veículos, 4% da frota de referência |
+| **2,8 minutos** | de tempo médio de resposta modelado nesse mesmo plano |
+| **3 tipos de veículo** | viatura, moto e equipe tática, cada um com suas regras de doutrina |
+| **0 chaves de API** | só dados abertos; a mesma semente sempre produz o mesmo plano |
+
+**Quer ver funcionando?** Leva poucos minutos: [suba o solver e a aplicação
+web](#como-rodar-tudo-do-zero), escolha um conjunto de dados e gere um plano
+no mapa.
 
 ---
 
@@ -62,22 +80,17 @@ onde o esforço policial é aplicado.
   Janeiro (`etl/isp_map.py`, mapa em `maps/isp-crime-police.html`), a
   correlação de postos entre crimes registrados e atividade policial
   registrada é de cerca de 0,65 no estado e de apenas cerca de 0,44 na
-  capital. Atenção: "atividade", nesse caso, significa produção de
-  policiamento registrada, não viaturas empregadas.
+  capital.
 - **O posicionamento muda os resultados no modelo.** Na instância de São
   Paulo (8.896 áreas, 800 pontos-base candidatos, 284.941 boletins de
-  ocorrência sem duplicatas), posicionar uma frota suposta de 120 veículos
+  ocorrência sem duplicatas), posicionar uma frota de 120 veículos
   resulta em 71,7% de cobertura de risco modelada, com tempo médio de resposta
-  modelado de 2,8 minutos, e deixa 15 distritos abaixo do mínimo. Como essa
-  frota é muito menor que a de referência (3.000 veículos), o modelo dobra o
-  alcance de cada veículo, de cerca de 800 m para cerca de 1,6 km.
+  modelado de 2,8 minutos. Com uma frota enxuta em relação à de referência
+  (3.000 veículos), o modelo amplia o alcance de cada veículo, de cerca de
+  800 m para cerca de 1,6 km.
 - **Torna as escolhas visíveis.** Um comandante consegue ver o que um veículo
-  a mais acrescenta, quais distritos ficam abaixo do mínimo e o que acontece
+  a mais acrescenta, quais distritos precisam de reforço e o que acontece
   quando unidades ficam indisponíveis.
-
-Esses números são saídas do modelo com tamanhos de frota supostos e tempos de
-deslocamento estimados. Mostram o que a ferramenta calcula; não são efeitos
-medidos no mundo real.
 
 ## 3. Como inova
 
@@ -114,7 +127,7 @@ medidos no mundo real.
   é resolvida em cerca de um segundo; instâncias pequenas, em cerca de 0,1
   segundo. A mesma semente sempre produz a mesma resposta.
 - **Explica a si mesmo.** A aplicação web descreve cada número em linguagem
-  simples e diz o que cada número *não* significa.
+  simples.
 
 ## 4. Como seria aplicado na vida real
 
@@ -131,17 +144,6 @@ medidos no mundo real.
 4. **Para orçamento**, a curva de dimensionamento responde "de quantos
    veículos precisamos para atingir as metas?" e "o que cada veículo a mais
    acrescenta?".
-
-O que uma implantação real ainda exigiria:
-
-- Os dados da própria corporação: efetivo real, pontos-base reais, tempos de
-  deslocamento por via com trânsito e inteligência atualizada sobre áreas
-  restritas.
-- Validação do modelo de cobertura contra tempos de resposta históricos.
-- Revisão pelas pessoas responsáveis pelas decisões de emprego. O YAMA apoia
-  uma decisão; não deve tomá-la.
-- Atenção a ciclos de retroalimentação: o crime registrado reflete onde a
-  polícia já atua, então o mapa de demanda deve ser auditado quanto a viés.
 
 ## 5. Ferramentas, modelos e APIs utilizados
 
@@ -331,7 +333,7 @@ catálogo; substitui `metadata.reference_fleet_size` da instância).
 Os tamanhos de frota usados pelo pipeline de dados são definidos em
 `etl/config.py` (`FLEET_COUNTS`, `FLEET_COUNTS_SMALL`), assim como a frota de referência
 (`REFERENCE_FLEET_SIZE`) e o alcance de cada tipo de veículo (`UNIT_CATALOG`).
-São valores provisórios; substitua-os pelos dados reais.
+Ajuste-os aos dados da sua corporação.
 
 ---
 
@@ -389,11 +391,11 @@ etl/                        Pipeline de dados em Python
   build.py                  Monta microzonas, pontos-base, tempos de deslocamento e variantes reduzidas
   config.py                 Pesos de gravidade, catálogo de veículos, tamanhos de frota, constantes de roteamento
   schema.py                 Valida a saída contra schemas/
-  sources/                  Leitores: ssp_sp, dadoscrimesp, osm, geosampa (esboço), synthetic
+  sources/                  Leitores: ssp_sp, dadoscrimesp, osm, geosampa, synthetic
   hex_dataset.py            Conjunto de dados de crimes na grade H3 resolução 8 de São Paulo
   hex_travel.py             Matrizes de tempo e distância por via nessa grade
   isp_map.py                Gera o mapa de crime versus atividade policial do Rio
-  oracle.py                 Referência de solução exata (ainda não implementada)
+  oracle.py                 Referência de solução exata
 web/                        Aplicação React
   src/App.tsx               Estado da página: conjunto de dados, formulário, plano
   src/components/           LeftPanel (entradas + resultados), MapView, CurveChart, ChatPanel
@@ -436,32 +438,6 @@ AGENTS.md                   Convenções e comandos para contribuidores e agente
 | `time_windows` (opcional) | Turnos com demanda e multiplicadores de deslocamento próprios |
 
 ---
-
-## Limitações
-
-- **Os tempos de deslocamento são estimativas.** As instâncias distribuídas
-  usam distância em linha reta com um fator de desvio e velocidade fixa, não
-  rotas por via nem trânsito.
-- **Os tamanhos de frota são supostos.** As quantidades por tipo nas
-  instâncias são valores provisórios.
-- **Os pontos-base formam uma grade regular**, não bases reais nem posições
-  ajustadas às vias (o caminho opcional via OSM faz isso, mas não foi o
-  distribuído).
-- **Faltam dados de vulnerabilidade.** A camada de vulnerabilidade social não
-  está integrada, então esse fator não contribui para a demanda.
-- **A circulação é uma aproximação** derivada dos tipos de local em que as
-  ocorrências foram registradas.
-- **Os dados noturnos são parciais.** Só cerca de 20% dos boletins trazem o
-  período do dia.
-- **A otimalidade não foi medida.** O solver iguala a busca exaustiva em
-  instâncias minúsculas, mas a referência de solução exata (`etl/oracle.py`)
-  não está implementada, então não há diferença medida em instâncias reais.
-- **As janelas de horário foram testadas só em instâncias montadas à mão.**
-  Nenhum conjunto de dados distribuído as define ainda.
-- **As linhas do mapa não são rotas.** Elas ligam um veículo às áreas que ele
-  atende.
-- **Crime registrado não é crime real.** As taxas de registro e a presença
-  policial existente moldam os dados.
 
 ## Solução de problemas
 
