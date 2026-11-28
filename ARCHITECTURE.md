@@ -87,7 +87,37 @@ Poisson bootstrap resamples of the aggregate) with probabilities `p_ω`.
 Scenario representation is a `(K, |I|)` weight matrix so all variants share
 evaluator plumbing.
 
-## 2. Data layer
+## 2. System overview
+
+Three tiers with a strict data contract between them:
+
+```
+┌────────────┐   artefacts    ┌──────────────────┐   REST/JSON   ┌────────────┐
+│ Python ETL │ ─────────────> │  Rust solver     │ <──────────── │  React web │
+│ + MIP      │  (instance.*)  │  core + HTTP API │ ────────────> │  frontend  │
+│   oracle   │                │                  │               │            │
+└────────────┘                └──────────────────┘               └────────────┘
+```
+
+- **Rust backend** is the sole implementation of the model and all search
+  algorithms. Exposed as an HTTP API (`solver-api`) built on a pure library
+  crate (`solver-core`), so the same code runs as a CLI binary for batch
+  runs and benchmarks.
+- **Python** does data acquisition/ETL (the SSP datasets are messy —
+  heterogeneous xlsx, encodings, overlapping categories — and pandas/
+  geopandas is the pragmatic tool), emits `instance` artefacts for the
+  solver, and provides the SciPy/HiGHS MIP oracle used only to measure
+  heuristic gap on downsampled instances.
+- **React frontend** is presentation-only: loads instances, calls `/solve`,
+  renders maps and metrics. No optimisation logic in JS/TS.
+
+The **instance file is the contract**: a versioned JSON (optionally with a
+binary companion for the coverage matrix) fully describing a `Problem` —
+demands, weights, scenario matrix, candidate sites, exclusion masks, region
+assignment, parameters. The Rust API accepts it both via `POST` body and via
+file path for the CLI. Version the schema (`"schema": 1`).
+
+## 3. Data layer (Python)
 
 | Source | Content | Use |
 |---|---|---|
@@ -106,7 +136,7 @@ Known pitfalls (documented where handled):
 - Coverage ≠ actual deployment data — the "current allocation" baseline is a
   heuristic stand-in (delegacia HQ locations + uniform spread), flagged as such.
 
-**Synthetic fallback** (`data/synthetic.py`): generates a plausible demand
+**Synthetic fallback** (`etl/synthetic.py`): generates a plausible demand
 field (mixture of hotspots + background, seeded) plus a street-grid candidate
 set and exclusion zones. Required so the pipeline, tests, and demo run fully
 offline. Fallback is always announced loudly (pipeline logs a prominent
@@ -122,33 +152,40 @@ warning when real data is unavailable).
 ### Candidate sites `J`
 
 Default: street-intersection-style grid / delegacia-area centroids sampled at
-~S/2 spacing, minus **exclusion zones** ( polygons where units may not stand:
+~S/2 spacing, minus **exclusion zones** (polygons where units may not stand:
 airports, military, private estates — configurable layer). Constraints are
 enforced by construction: ineligible locations never enter `J`, so every
 solver output is feasible by invariant.
 
-## 3. Distance
+### Distance
 
 Demo tier: haversine × circuity factor (~1.3) — honest approximation, near-zero
-cost. Upgrade path: precomputed OD matrix over the OSM road network (OSMnx)
-behind the same `DistanceMatrix` interface; cache to `data/processed/`. Coverage
-sets `N_i` are materialised once as a boolean `(I, J)` matrix `C`.
+cost, computed in the ETL. Upgrade path: precomputed OD matrix over the OSM
+road network (OSMnx) — still produced in Python and shipped inside the
+instance file. The Rust core never computes geography: it receives the
+coverage matrix `C` (`(I, J)` bitset matrix, materialised once in ETL or
+built in-core from a supplied distance matrix) plus per-site coordinates for
+display only.
 
-## 4. Solver architecture
+## 4. Solver core (Rust)
 
-```
-Solution = solve(problem, rng, budget)   # one uniform interface
+Rust workspace (see `AGENTS.md` for layout):
 
-greedy(problem, rng) -> Solution          # construction
-swap_search(solution) -> Solution         # Teitz–Bart vertex substitution, delta-evaluated
-ils(problem, rng, budget)                 # perturb + swap_search + accept
-ruin_recreate(problem, rng, budget)       # LNS: remove k sites, greedy-reinsert + swap_search
-sa(problem, rng, budget)                  # single-swap moves, Metropolis cooling
-exact(problem_small) -> Solution          # scipy milp (HiGHS) — gap oracle only
-```
+- `solver-core` — pure library: model types, evaluators, all metaheuristics.
+  No I/O, no networking. `rand` + `SmallRng` seeded explicitly; `serde` types
+  shared with the API.
+- `solver-api` — `axum` HTTP server over `solver-core`:
+  `POST /solve` (instance JSON or `instance_ref` + params → solution JSON
+  + metrics), `GET /healthz`. Stateless; solve jobs run on a blocking
+  executor with a time budget; concurrency limited by a semaphore.
+- `solver-cli` (same binary or thin extra crate) — `solve --instance f.json
+  --algo ils --budget 60s` for batch/bench runs without the server.
+- Frontend contract: `POST /solve` returns `{sites, objective, per_region,
+  history, meta{algo, seed, iterations, elapsed_ms}}`. Errors are structured
+  (`{error: {code, message}}`); 422 for invalid instances.
 
-Solver contract: pure, seeded, returns `Solution(sites, objective, meta)`
-with `meta` carrying iterations, history of best objective, wall time.
+Solver contract (core): pure functions `solve(&Problem, &mut Rng, Budget) ->
+Solution`; `Solution` carries exactly `p` distinct eligible site indices.
 
 ### Local search — the engine everything shares
 
@@ -158,10 +195,13 @@ closed site while improvement exists. All metaheuristics call it.
 **Delta evaluation** is the performance-critical detail (cf. Resende &
 Werneck's fast swap for p-median). Maintain `cnt[i]` = number of open sites
 covering demand `i`. Removing `j` uncovers exactly `{i ∈ N_j : cnt[i] = 1}`;
-inserting `k` then covers `{i ∈ N_k : cnt[i] = 0 after removal}`. Each
-candidate swap is therefore evaluated over `N_j ∪ N_k` via boolean ops on `C`
-— vectorised over all candidate `k` for a fixed `j` in a few numpy passes;
-no full re-evaluation. The equity penalty changes by region, so per-region
+inserting `k` then covers `{i ∈ N_k : cnt[i] = 0 after removal}`.
+
+Rust representation: coverage `C` as bitsets (`bitvec`/`fixedbitset`) — one
+bitset `cover[j]` = demands covered by site `j`, plus `cnt: Vec<u16>`.
+Evaluating all `k` for a fixed `j` is a handful of bitset ops over
+`cover[j]`/`cover[k]` — effectively the vectorised version of the numpy
+trick, at native speed. The equity penalty changes per region, so per-region
 covered sums are maintained alongside `cnt`. This is the one place where a
 short comment in code explaining the invariant is required.
 
@@ -171,60 +211,66 @@ short comment in code explaining the invariant is required.
   failure — poor man's AILS; cf. Maximo & Nascimento, *ITOR* 2024);
   local search = `swap_search`; acceptance = restart-from-best / SA-lite.
 - **Ruin & Recreate** (Schrimpf et al. 2000): ruin removes a *geographically
-  coherent* subset (e.g. all sites within a random disk, or the `k` sites
-  contributing least to marginal coverage); recreate reinserts greedily
-  biased toward deficit regions, then `swap_search` polishes; acceptance =
+  coherent* subset (all sites within a random disk, or the `k` sites
+  contributing least marginal coverage); recreate reinserts greedily biased
+  toward deficit regions, then `swap_search` polishes; acceptance =
   SA/threshold-accepting. For covering problems, coherent ruin escapes local
   optima that random single swaps cannot.
 - **SA**: plain Metropolis over single swaps — baseline sanity check, mostly
   for the demo's "compare algorithms" view.
 
 `greedy` gives deterministic construction; multi-start randomised greedy
-provides diverse seeds.
+provides diverse seeds. Algorithms implement a common trait
+(`fn solve(&self, &Problem, &mut Rng, Budget) -> Solution` + `name()`).
 
 ## 5. Module responsibilities
 
 | Module | Owns | Does not |
 |---|---|---|
-| `model/` | `Problem`, `Solution`, `Scenario`, constraint types, objective evaluators | I/O, search |
-| `data/` | loaders → `Problem` parts; synthetic fallback | optimisation |
-| `solvers/` | search only; depend on `model` interfaces | data access, plotting |
-| `eval/` | metrics on `(Problem, Solution)`: coverage %, per-region table, worst-region, Gini, gap vs exact | search |
-| `pipeline.py` | orchestration + CLI | algorithm internals |
-| `demo/` | map/plots over saved artefacts | solver logic |
+| `etl/` (Python) | source loaders → `instance` artefacts; synthetic fallback; MIP oracle | optimisation, serving |
+| `solver-core` (Rust lib) | `Problem`, `Solution`, evaluators, all metaheuristics | I/O, networking |
+| `solver-api` (Rust bin) | HTTP transport, validation, job execution | algorithms, data loading |
+| `web/` (React+TS) | rendering, parameter forms, calling `/solve` | computation beyond display math |
+| `eval/` (Python, thin) | metrics aggregation over saved results for reports | solver internals |
 
-Dependency direction is strictly `demo → eval/pipeline → solvers → model ← data`.
+Dependency direction: `web → API contract`, `etl → instance schema`,
+`api → core`. No crate or tier reaches sideways into another's internals —
+everything crosses through versioned schemas.
 
 ## 6. Validation strategy
 
-1. **Invariants** (unit tests): `|sites| = p`, distinct, all eligible;
+1. **Invariants** (Rust unit tests): `|sites| = p`, distinct, all eligible;
    reported coverage equals brute-force recompute from `C`.
-2. **Gap vs exact**: HiGHS MIP solves a downsampled instance (~200 demands ×
-   100 sites) to optimality; tests assert heuristic gap ≤ small bound and
-   benchmarks print it. This is the only honest quality claim we can make —
-   never state "optimal".
-3. **Reproducibility**: seeded runs deterministic.
-4. **Sanity**: greedy ≥ random; equity penalty actually lifts `min_r c_r` vs
-   λ=0 on a fixed instance (regression test with stored baseline numbers).
+2. **Contract tests**: instance schema round-trip (Python writes, Rust reads,
+   Rust writes solution, Python verifies) — the boundary most likely to rot.
+3. **Gap vs exact**: the Python MIP oracle (HiGHS) solves a downsampled
+   instance (~200 demands × 100 sites) to optimality; tests assert heuristic
+   gap ≤ bound and benchmarks print it. This is the only honest quality
+   claim we can make — never state "optimal".
+4. **Reproducibility**: seeded runs deterministic (same instance + seed +
+   iteration budget → identical sites).
+5. **Sanity**: greedy ≥ random; equity penalty lifts `min_r c_r` vs λ=0 on a
+   fixed instance (regression test with stored baseline numbers).
 
-## 7. Demo story
+## 7. Demo story (web frontend)
 
-Map view: demand heatmap → candidate sites → chosen sites with coverage
-circles; choropleth of `c_r` per delegacia; side-by-side "current-like
-baseline vs optimised" with the coverage + worst-region numbers; λ slider to
-show the coverage/equity trade-off; algorithm comparison panel
-(greedy/ILS/R&R vs MIP gap). Static folium HTML fallback if streamlit is too
-heavy on demo day.
+Map view (MapLibre/Leaflet): demand heatmap → candidate sites → chosen sites
+with coverage circles; choropleth of `c_r` per delegacia; side-by-side
+"current-like baseline vs optimised" with coverage + worst-region numbers;
+λ sliders for the coverage/equity trade-off; algorithm comparison panel
+(greedy/ILS/R&R vs MIP gap). Precomputed artefacts + a static folium HTML as
+fallback if live solving is flaky on demo day.
 
 ## 8. Design decisions log
 
 | Decision | Why | Trade-off |
 |---|---|---|
+| Rust solver core + HTTP API | delta-evaluated local search is tight-loop bitset work; Rust gives native speed, determinism, and a clean server for the web demo | two-language repo → mitigated by a versioned instance/solution schema + contract tests |
 | Heuristic-first (ILS/R&R) | MCLP NP-hard; instance sizes (10⁴ demands × 10³ sites) infeasible for MIP | no optimality certificate → mitigated by MIP gap oracle on small instances |
 | Equity as penalty, not hard floor | hard floors → infeasibility; penalties tune smoothly for demo | must calibrate λ; recorded per-instance |
 | Haversine × 1.3 distances | zero-cost, adequate for coverage radius ~km | under/over-covers near barriers; OSMnx upgrade path documented |
-| Exclusion by pruning `J` | feasibility becomes a type invariant | cannot express "site forbidden only for some unit types" without typed `J` — noted if multi-type lands |
-| Python + numpy | team fluency, fastest hackathon path to a credible delta-evaluated search | slower than Rust/Java; bounded by vectorised deltas — revisit only if profiling says so |
+| Exclusion by pruning `J` | feasibility becomes a type invariant | cannot express "forbidden for vehicles but OK for officers" without typed `J` — noted if multi-type lands |
+| Python ETL only (no solver) | pandas/geopandas is the pragmatic tool for SSP data; keeps one solver implementation | drift risk between Python and Rust models → killed by the schema contract + contract tests |
 
 ## 9. References
 
@@ -236,4 +282,4 @@ heavy on demo day.
 - Maximo & Nascimento (2024), *A hybrid adaptive ILS for the MCLP* (ITOR; code: github.com/vinymax10/AILS-MCLP) — adaptive perturbation.
 - Curtin, Hayslett-McCall & Qiu (2010), *Determining optimal police patrol areas with maximal covering and backup covering models* — policing formulation.
 - Marín et al. (2023), *Fairness in maximal covering location problems* (Computers & OR); and *Service allocation equity in location coverage analytics* (EJOR 2023) — equity objectives.
-- SSP-SP Transparência portal; dadoscrimesp.com.br; SPSafe dataset — data sources (§2).
+- SSP-SP Transparência portal; dadoscrimesp.com.br; SPSafe dataset — data sources (§3).
