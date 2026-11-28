@@ -17,6 +17,11 @@ pub struct RebalanceRequest {
     pub instance: Option<Instance>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<Preset>,
+    /// `Instance::time_windows[].id`; see `Instance::resolve_time_window`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour_of_day: Option<u32>,
     pub units: Vec<UnitStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<Map<String, Value>>,
@@ -111,6 +116,9 @@ pub struct RebalanceMetrics {
 pub struct RebalanceMeta {
     pub seed: i64,
     pub elapsed_ms: u64,
+    /// Resolved window id; `null` on the unscaled baseline.
+    #[serde(default)]
+    pub time_window: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

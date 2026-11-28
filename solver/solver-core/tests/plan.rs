@@ -583,6 +583,7 @@ fn region(id: &str, max_units: u32) -> Region {
 
 fn cell(id: u32, region: &str, tier: ZoneTier, crimes: f64) -> Microzone {
     Microzone {
+        by_time_window: None,
         cell_id: id,
         h3_index: format!("h3_{id}"),
         lat: -23.5,
@@ -615,6 +616,7 @@ fn pb(id: u32, region: &str, tier: ZoneTier, allowed: &[&str], max_units: u32) -
 
 fn edge(pb_id: u32, cell_id: u32, minutes: f64) -> TravelPbToCell {
     TravelPbToCell {
+        congestion_by_window: None,
         pb_id,
         cell_id,
         car_minutes: minutes,
@@ -642,8 +644,10 @@ fn tiny() -> Instance {
         }
     }
     Instance {
+        time_windows: None,
         schema: 1,
         metadata: Metadata {
+            default_time_window: None,
             instance_id: "tiny-plan".into(),
             region_name: "test".into(),
             data_source: "unit-test".into(),

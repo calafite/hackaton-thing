@@ -125,7 +125,9 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
         obj.mu_cost = v;
     }
 
-    let problem = Problem::build(instance, &params)?;
+    let window =
+        instance.resolve_time_window(request.time_window.as_deref(), request.hour_of_day)?;
+    let problem = Problem::build_for_window(instance, &params, window)?;
     let n_types = problem.n_unit_types();
     let p_max = request.p_max;
     if p_max == 0 {
@@ -408,6 +410,9 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
     if p_busy > 0 {
         banner.push_str(&format!(" plus {p_busy} busy on incidents"));
     }
+    if let Some(label) = &problem.time_window_label {
+        banner.push_str(&format!(" for {label}"));
+    }
     banner.push_str(&format!(
         ": covers {:.1}% of weighted risk at {:.1} min mean response.",
         100.0 * rec.coverage,
@@ -496,6 +501,7 @@ pub fn plan(instance: &Instance, request: &PlanRequest) -> Result<PlanResponse, 
             algo: algo.as_str().into(),
             seed,
             elapsed_ms: started.elapsed().as_millis() as u64,
+            time_window: problem.time_window.clone(),
             extra,
         },
     })

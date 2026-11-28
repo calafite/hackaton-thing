@@ -48,6 +48,7 @@ fn unit(
 
 fn cell(id: u32, region: &str, tier: ZoneTier, crimes: f64) -> Microzone {
     Microzone {
+        by_time_window: None,
         cell_id: id,
         h3_index: format!("h3_{id}"),
         lat: -23.5,
@@ -87,6 +88,7 @@ fn pb(
 
 fn edge(pb_id: u32, cell_id: u32, car: f64, gamma: f64) -> TravelPbToCell {
     TravelPbToCell {
+        congestion_by_window: None,
         pb_id,
         cell_id,
         car_minutes: car,
@@ -101,8 +103,10 @@ fn tiny() -> Instance {
     use ZoneTier::*;
     let all = ["StandardPatrol", "MotoPatrol", "TacticalUnit"];
     Instance {
+        time_windows: None,
         schema: 1,
         metadata: Metadata {
+            default_time_window: None,
             instance_id: "tiny".into(),
             region_name: "test".into(),
             data_source: "unit-test".into(),
@@ -169,18 +173,21 @@ fn tiny() -> Instance {
         ],
         travel_pb_to_pb: vec![
             TravelPbToPb {
+                congestion_by_window: None,
                 from_pb_id: 100,
                 to_pb_id: 101,
                 car_minutes: 4.0,
                 moto_minutes: 3.0,
             },
             TravelPbToPb {
+                congestion_by_window: None,
                 from_pb_id: 101,
                 to_pb_id: 100,
                 car_minutes: 4.5,
                 moto_minutes: 3.5,
             },
             TravelPbToPb {
+                congestion_by_window: None,
                 from_pb_id: 101,
                 to_pb_id: 102,
                 car_minutes: 6.0,

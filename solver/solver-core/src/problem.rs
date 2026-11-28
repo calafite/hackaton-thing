@@ -2,10 +2,10 @@
 //! under a given `PresetParams`. All algorithm code works on indices
 //! (`cell`, `pb`, `region`, unit-type `t`) in instance order, never on ids.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::error::SolveError;
-use crate::model::{Instance, PresetParams, SCHEMA_VERSION, ZoneTier};
+use crate::model::{Instance, PresetParams, SCHEMA_VERSION, TimeWindow, ZoneTier};
 
 /// Response-time cap (minutes) for cells no available unit reaches (specs/02 §4.3).
 pub const T_PEN: f64 = 15.0;
@@ -59,6 +59,10 @@ impl UnitTypeInfo {
 pub struct Problem {
     pub params: PresetParams,
     pub instance_id: String,
+    /// Id / label of the shift baked into demand, tiers, eligibility and travel
+    /// times; `None` for the unscaled baseline.
+    pub time_window: Option<String>,
+    pub time_window_label: Option<String>,
     /// Non-fatal data defects tolerated during build; the caller should log them.
     pub warnings: Vec<String>,
 
@@ -67,7 +71,7 @@ pub struct Problem {
 
     // Cells, instance order.
     pub cell_ids: Vec<u32>,
-    /// Composite demand `D_i >= 0`.
+    /// Composite demand `D_i >= 0` for the active window.
     pub demand: Vec<f64>,
     pub cell_region: Vec<u32>,
     pub cell_tier: Vec<ZoneTier>,
@@ -131,10 +135,50 @@ fn check_range(what: &str, v: f64, lo: f64, hi: f64) -> Result<(), SolveError> {
     }
 }
 
+fn check_congestion(
+    ctx: &str,
+    map: Option<&BTreeMap<String, f64>>,
+    window_ids: &HashSet<&str>,
+) -> Result<(), SolveError> {
+    for (id, &g) in map.into_iter().flatten() {
+        if !window_ids.contains(id.as_str()) {
+            return Err(invalid(format!(
+                "{ctx} congestion_by_window references unknown time window '{id}'"
+            )));
+        }
+        if !(g.is_finite() && g > 0.0) {
+            return Err(invalid(format!(
+                "{ctx} congestion_by_window['{id}'] must be finite and > 0, got {g}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl Problem {
-    /// Validates `instance` (returning `invalid_instance` on any contract or
-    /// referential-integrity violation) and precomputes demand and coverage.
+    /// Baseline (no time window) view; see `build_for_window`.
     pub fn build(instance: &Instance, params: &PresetParams) -> Result<Problem, SolveError> {
+        Self::build_for_window(instance, params, None)
+    }
+
+    /// Validates `instance` (returning `invalid_instance` on any contract or
+    /// referential-integrity violation) and precomputes demand and coverage
+    /// for `window` (specs/06 §1.1), which must be an entry of
+    /// `instance.time_windows`. With `None` every time-of-day field is ignored
+    /// (but still validated).
+    ///
+    /// Window effects: per-cell `by_time_window` overrides replace
+    /// `weighted_crimes` / `circulation_poi_norm` / `zone_tier`; travel minutes
+    /// are scaled by the window's car / moto multiplier, or on pairs carrying
+    /// `congestion_by_window[w]` by that edge factor `g` (car) and
+    /// `g * mu_moto / mu_car` (moto) instead (specs/02 §2.2); an interior base
+    /// point inherits a tier override of its host cell (nearest microzone
+    /// centroid), which re-derives its unit eligibility and pairing.
+    pub fn build_for_window(
+        instance: &Instance,
+        params: &PresetParams,
+        window: Option<&TimeWindow>,
+    ) -> Result<Problem, SolveError> {
         params.validate()?;
         if instance.schema != SCHEMA_VERSION {
             return Err(invalid(format!(
@@ -158,6 +202,59 @@ impl Problem {
         let eps_base = instance.metadata.demand_epsilon_base;
         check_range("metadata.demand_epsilon_base", eps_base, 0.0, f64::INFINITY)?;
         let mut warnings = Vec::new();
+
+        let catalog = instance.time_windows.as_deref().unwrap_or(&[]);
+        let mut window_ids: HashSet<&str> = HashSet::with_capacity(catalog.len());
+        for w in catalog {
+            let ctx = format!("time window '{}'", w.id);
+            if w.id.is_empty() {
+                return Err(invalid("time_windows entry has an empty id".into()));
+            }
+            if !window_ids.insert(w.id.as_str()) {
+                return Err(invalid(format!("duplicate time window id '{}'", w.id)));
+            }
+            if w.start_hour > 23 || w.end_hour > 24 {
+                return Err(invalid(format!(
+                    "{ctx} needs start_hour in 0..=23 and end_hour in 0..=24, got [{}, {})",
+                    w.start_hour, w.end_hour
+                )));
+            }
+            for (name, v) in [
+                ("car_travel_multiplier", w.car_travel_multiplier),
+                ("moto_travel_multiplier", w.moto_travel_multiplier),
+            ] {
+                if !(v.is_finite() && v > 0.0) {
+                    return Err(invalid(format!(
+                        "{ctx} {name} must be finite and > 0, got {v}"
+                    )));
+                }
+            }
+        }
+        if let Some(id) = &instance.metadata.default_time_window
+            && !window_ids.contains(id.as_str())
+        {
+            return Err(invalid(format!(
+                "metadata.default_time_window '{id}' is not in time_windows"
+            )));
+        }
+        if let Some(w) = window
+            && !catalog.contains(w)
+        {
+            return Err(invalid(format!(
+                "active time window '{}' is not an entry of the instance's time_windows",
+                w.id
+            )));
+        }
+        let (mu_car, mu_moto) = window.map_or((1.0, 1.0), |w| {
+            (w.car_travel_multiplier, w.moto_travel_multiplier)
+        });
+        // (car, moto) factor of one travel pair.
+        let travel_factors = |edge: Option<&BTreeMap<String, f64>>| -> (f64, f64) {
+            match window.and_then(|w| edge?.get(&w.id)) {
+                Some(&g) => (g, g * mu_moto / mu_car),
+                None => (mu_car, mu_moto),
+            }
+        };
 
         let mut unit_type_index = HashMap::new();
         let mut unit_types = Vec::with_capacity(instance.unit_catalog.len());
@@ -247,6 +344,8 @@ impl Problem {
         let mut cell_region = Vec::with_capacity(n_cells);
         let mut region_demand = vec![0.0; n_regions];
         let mut region_cells = vec![Vec::new(); n_regions];
+        let mut cell_tier = Vec::with_capacity(n_cells);
+        let mut tier_overridden = false;
         for (i, cell) in instance.microzones.iter().enumerate() {
             let ctx = format!("microzone cell_id={}", cell.cell_id);
             if cell_index.insert(cell.cell_id, i).is_some() {
@@ -285,15 +384,39 @@ impl Problem {
             if let Some(v) = cell.pop_age_norm {
                 check_range(&format!("{ctx} pop_age_norm"), v, 0.0, 1.0)?;
             }
+            for (id, o) in cell.by_time_window.iter().flatten() {
+                let octx = format!("{ctx} by_time_window['{id}']");
+                if !window_ids.contains(id.as_str()) {
+                    return Err(invalid(format!(
+                        "{octx} references a time window absent from time_windows"
+                    )));
+                }
+                if let Some(v) = o.weighted_crimes {
+                    check_range(&format!("{octx} weighted_crimes"), v, 0.0, f64::INFINITY)?;
+                }
+                if let Some(v) = o.circulation_poi_norm {
+                    check_range(&format!("{octx} circulation_poi_norm"), v, 0.0, 1.0)?;
+                }
+            }
+            let active = window.and_then(|w| cell.by_time_window.as_ref()?.get(&w.id));
+            let weighted_crimes = active
+                .and_then(|o| o.weighted_crimes)
+                .unwrap_or(cell.weighted_crimes);
+            let circulation_poi_norm = active
+                .and_then(|o| o.circulation_poi_norm)
+                .unwrap_or(cell.circulation_poi_norm);
+            let tier = active.and_then(|o| o.zone_tier).unwrap_or(cell.zone_tier);
+            tier_overridden |= tier != cell.zone_tier;
+            cell_tier.push(tier);
             // specs/02 §3: age falls back cell -> parent region -> density only.
             let age = cell.pop_age_norm.or(instance.regions[r].pop_age_index);
             let demog = match age {
                 Some(age) => params.alpha_dens * cell.pop_density_norm + params.alpha_age * age,
                 None => cell.pop_density_norm,
             };
-            let d = cell.weighted_crimes.ln_1p()
+            let d = weighted_crimes.ln_1p()
                 * (params.w1 * demog
-                    + params.w2 * cell.circulation_poi_norm
+                    + params.w2 * circulation_poi_norm
                     + params.w3 * cell.vulnerability_norm
                     + eps_base);
             demand.push(d);
@@ -316,6 +439,26 @@ impl Problem {
         let mut allowed = vec![false; n_pbs * n_types];
         let mut min_group = vec![1u32; n_pbs * n_types];
         let mut unknown_region_pbs = 0usize;
+        let mut pb_tier = Vec::with_capacity(n_pbs);
+        // Host cell of a PB = nearest microzone centroid (equirectangular
+        // metric, ties to the lowest index); only needed when the active
+        // window overrides some cell tier.
+        let host_cell = |j: usize| -> Option<usize> {
+            if !tier_overridden {
+                return None;
+            }
+            let pb = &instance.base_points[j];
+            let cos_lat = pb.lat.to_radians().cos();
+            let mut best: Option<(f64, usize)> = None;
+            for (i, c) in instance.microzones.iter().enumerate() {
+                let (dy, dx) = (c.lat - pb.lat, (c.lon - pb.lon) * cos_lat);
+                let d = dy * dy + dx * dx;
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, i));
+                }
+            }
+            best.map(|(_, i)| i)
+        };
         for (j, pb) in instance.base_points.iter().enumerate() {
             let ctx = format!("base point pb_id={}", pb.pb_id);
             if pb_index.insert(pb.pb_id, j).is_some() {
@@ -340,33 +483,66 @@ impl Problem {
                     pb.max_units, pb.min_paired_units
                 )));
             }
-            let interior_high_risk =
-                pb.zone_tier == ZoneTier::HighArmedRisk && !pb.is_perimeter_access;
-            let mut types = Vec::with_capacity(pb.allowed_unit_types.len());
+            let mut base = Vec::with_capacity(pb.allowed_unit_types.len());
             for name in &pb.allowed_unit_types {
                 let &t = unit_type_index
                     .get(name)
                     .ok_or_else(|| invalid(format!("{ctx} allows unknown unit type '{name}'")))?;
-                if allowed[j * n_types + t] {
+                if base.contains(&t) {
                     return Err(invalid(format!("{ctx} lists unit type '{name}' twice")));
                 }
-                allowed[j * n_types + t] = true;
+                base.push(t);
+            }
+            // Perimeter PBs keep their static rules (specs/03 §1.1).
+            let tier_w = match host_cell(j) {
+                Some(i)
+                    if !pb.is_perimeter_access
+                        && cell_tier[i] != instance.microzones[i].zone_tier =>
+                {
+                    cell_tier[i]
+                }
+                _ => pb.zone_tier,
+            };
+            let tier_changed = tier_w != pb.zone_tier;
+            let interior_high_risk = tier_w == ZoneTier::HighArmedRisk && !pb.is_perimeter_access;
+            let mut types = Vec::with_capacity(n_types);
+            for (t, u) in unit_types.iter().enumerate() {
+                // Escalation drops listed types the new tier forbids; relaxation
+                // re-admits types that were excluded only by the static tier.
+                let eligible = if !tier_changed {
+                    base.contains(&t)
+                } else if base.contains(&t) {
+                    tier_w < pb.zone_tier || u.allows_tier(tier_w)
+                } else {
+                    tier_w < pb.zone_tier && u.allows_tier(tier_w) && !u.allows_tier(pb.zone_tier)
+                };
+                if !eligible {
+                    continue;
+                }
                 let catalog_min = if interior_high_risk {
-                    unit_types[t].high_risk_min_paired.unwrap_or(1)
+                    u.high_risk_min_paired.unwrap_or(1)
                 } else {
                     1
                 };
                 let group = pb.min_paired_units.max(catalog_min);
                 if pb.max_units < group {
+                    if tier_changed {
+                        warnings.push(format!(
+                            "{ctx}: '{}' needs {group} paired units under the active window's {tier_w:?} tier but max_units={}; the type is ineligible there for this window",
+                            u.name, pb.max_units
+                        ));
+                        continue;
+                    }
                     return Err(invalid(format!(
-                        "{ctx} has max_units={} but '{name}' requires {group} paired units there",
-                        pb.max_units
+                        "{ctx} has max_units={} but '{}' requires {group} paired units there",
+                        pb.max_units, u.name
                     )));
                 }
+                allowed[j * n_types + t] = true;
                 min_group[j * n_types + t] = group;
                 types.push(t);
             }
-            types.sort_unstable();
+            pb_tier.push(tier_w);
             pb_allowed_types.push(types);
         }
         if unknown_region_pbs > 0 {
@@ -410,8 +586,10 @@ impl Problem {
                 0.0,
                 1.0,
             )?;
+            check_congestion(&ctx, e.congestion_by_window.as_ref(), &window_ids)?;
+            let (f_car, f_moto) = travel_factors(e.congestion_by_window.as_ref());
             let gamma = e.perimeter_factor;
-            let tier = instance.microzones[i].zone_tier;
+            let tier = cell_tier[i];
             for (t, u) in unit_types.iter().enumerate() {
                 if !allowed[j * n_types + t] {
                     continue;
@@ -422,9 +600,9 @@ impl Problem {
                     continue;
                 }
                 let minutes = if u.uses_moto_time {
-                    e.moto_minutes
+                    e.moto_minutes * f_moto
                 } else {
-                    e.car_minutes
+                    e.car_minutes * f_car
                 };
                 if minutes > u.t_cutoff_min {
                     continue;
@@ -475,11 +653,13 @@ impl Problem {
                 0.0,
                 f64::INFINITY,
             )?;
+            check_congestion(&ctx, e.congestion_by_window.as_ref(), &window_ids)?;
             if from == to {
                 continue;
             }
+            let (f_car, f_moto) = travel_factors(e.congestion_by_window.as_ref());
             if link_map
-                .insert((from, to), (e.car_minutes, e.moto_minutes))
+                .insert((from, to), (e.car_minutes * f_car, e.moto_minutes * f_moto))
                 .is_some()
             {
                 return Err(invalid(format!("{ctx} appears more than once")));
@@ -518,16 +698,18 @@ impl Problem {
         Ok(Problem {
             params: params.clone(),
             instance_id: instance.metadata.instance_id.clone(),
+            time_window: window.map(|w| w.id.clone()),
+            time_window_label: window.map(|w| w.label.clone()),
             warnings,
             unit_types,
             cell_ids: instance.microzones.iter().map(|c| c.cell_id).collect(),
             demand,
             cell_region,
-            cell_tier: instance.microzones.iter().map(|c| c.zone_tier).collect(),
+            cell_tier,
             total_demand,
             pb_ids: instance.base_points.iter().map(|b| b.pb_id).collect(),
             pb_region,
-            pb_tier: instance.base_points.iter().map(|b| b.zone_tier).collect(),
+            pb_tier,
             pb_is_perimeter: instance
                 .base_points
                 .iter()
@@ -606,7 +788,8 @@ impl Problem {
 
     /// Minimum number of type-`t` units that must be co-located at `pb` if any
     /// is placed there: `max(pb.min_paired_units, catalog high_risk_min_paired)`
-    /// with the catalog term applying only at interior `HighArmedRisk` PBs.
+    /// with the catalog term applying only at interior PBs whose active
+    /// (window-resolved) tier is `HighArmedRisk`.
     /// `1` means no pairing constraint.
     #[inline]
     pub fn min_group(&self, pb: usize, t: usize) -> u32 {

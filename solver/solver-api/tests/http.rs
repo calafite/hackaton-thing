@@ -323,3 +323,83 @@ async fn rebalance_by_ref_is_structured() {
         );
     }
 }
+
+#[tokio::test]
+async fn time_window_errors_are_structured_422() {
+    if !have_small() {
+        return;
+    }
+    // Legacy instance (no catalog): any time-window parameter is rejected.
+    for (path, extra) in [
+        ("/plan", json!({"p_max": 4, "time_window": "evening_rush"})),
+        ("/api/plan", json!({"p_max": 4, "hour_of_day": 18})),
+    ] {
+        let mut body = json!({"schema": 1, "instance_ref": "instance.small"});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (status, _, bytes) = call(Method::POST, path, Some(&body.to_string())).await;
+        assert_error(
+            status,
+            &bytes,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_time_window",
+        );
+    }
+
+    // Inline instance with a catalog: unknown id, conflicting pair, then success.
+    let (_, _, raw) = call(Method::GET, "/instances/instance.small", None).await;
+    let mut instance = js(&raw);
+    instance["time_windows"] = json!([
+        {"id": "evening_rush", "label": "Evening Rush (17:00-22:00)", "start_hour": 17,
+         "end_hour": 22, "day_type": "all", "car_travel_multiplier": 1.55,
+         "moto_travel_multiplier": 1.2}
+    ]);
+    let post = |extra: Value| {
+        let mut body = json!({"schema": 1, "instance": instance, "p_max": 4,
+                              "solver": {"seed": 1, "budget_ms": 20}});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body.to_string()
+    };
+    let (status, _, bytes) = call(
+        Method::POST,
+        "/plan",
+        Some(&post(json!({"time_window": "ghost"}))),
+    )
+    .await;
+    assert_error(
+        status,
+        &bytes,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "invalid_time_window",
+    );
+    let (status, _, bytes) = call(
+        Method::POST,
+        "/plan",
+        Some(&post(
+            json!({"time_window": "evening_rush", "hour_of_day": 3}),
+        )),
+    )
+    .await;
+    assert_error(
+        status,
+        &bytes,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "conflicting_time_window",
+    );
+    let (status, _, bytes) = call(
+        Method::POST,
+        "/plan",
+        Some(&post(json!({"hour_of_day": 18}))),
+    )
+    .await;
+    let v = js(&bytes);
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["meta"]["time_window"], "evening_rush");
+    let (status, _, bytes) = call(Method::POST, "/plan", Some(&post(json!({})))).await;
+    let v = js(&bytes);
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["meta"]["time_window"], Value::Null);
+}

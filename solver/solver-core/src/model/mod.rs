@@ -7,8 +7,8 @@ pub mod preset;
 pub mod rebalance;
 
 pub use instance::{
-    BasePoint, Instance, Metadata, Microzone, Region, TravelPbToCell, TravelPbToPb, UnitSpec,
-    ZoneTier,
+    BasePoint, DayType, Instance, Metadata, Microzone, MicrozoneWindowOverride, Region, TimeWindow,
+    TravelPbToCell, TravelPbToPb, UnitSpec, ZoneTier,
 };
 pub use plan::{
     Assignment, BusyUnit, PlanMeta, PlanRequest, PlanResponse, RecommendedAllocation, RegionStats,

@@ -66,6 +66,12 @@ pub struct PlanArgs {
     pub budget: Option<u64>,
     #[arg(long, allow_hyphen_values = true)]
     pub seed: Option<i64>,
+    /// Shift id from the instance's `time_windows` catalog.
+    #[arg(long)]
+    pub time_window: Option<String>,
+    /// Local hour (0-23), resolved to the enclosing time window.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=23))]
+    pub hour_of_day: Option<u32>,
     /// Write the response here instead of stdout.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -92,6 +98,12 @@ pub struct RebalanceArgs {
     pub budget: Option<u64>,
     #[arg(long, allow_hyphen_values = true)]
     pub seed: Option<i64>,
+    /// Shift id from the instance's `time_windows` catalog.
+    #[arg(long)]
+    pub time_window: Option<String>,
+    /// Local hour (0-23), resolved to the enclosing time window.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(0..=23))]
+    pub hour_of_day: Option<u32>,
     /// Write the response here instead of stdout.
     #[arg(long)]
     pub out: Option<PathBuf>,
@@ -165,6 +177,8 @@ fn run_plan(a: PlanArgs) -> Result<(), ApiError> {
         budget_ms: a.budget,
     });
     let req = PlanRequest {
+        time_window: a.time_window.clone(),
+        hour_of_day: a.hour_of_day,
         schema: SCHEMA_VERSION,
         instance_ref: None,
         instance: None,
@@ -221,6 +235,14 @@ pub fn rebalance_request_from_state(
         None | Some(Value::Null) => RebalanceSolverOpts::default(),
         Some(v) => serde_json::from_value(v).map_err(|e| bad(e, "solver"))?,
     };
+    let time_window: Option<String> = match obj.remove("time_window") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v).map_err(|e| bad(e, "time_window"))?),
+    };
+    let hour_of_day: Option<u32> = match obj.remove("hour_of_day") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(serde_json::from_value(v).map_err(|e| bad(e, "hour_of_day"))?),
+    };
     for ignored in ["schema", "instance", "instance_ref"] {
         obj.remove(ignored);
     }
@@ -232,6 +254,8 @@ pub fn rebalance_request_from_state(
     solver.seed = seed.or(solver.seed);
     solver.budget_ms = budget_ms.or(solver.budget_ms);
     Ok(RebalanceRequest {
+        time_window,
+        hour_of_day,
         schema: SCHEMA_VERSION,
         instance_ref: None,
         instance: None,
@@ -248,7 +272,9 @@ fn run_rebalance(a: RebalanceArgs) -> Result<(), ApiError> {
         .map_err(|e| ApiError::invalid_request(format!("reading {}: {e}", a.state.display())))?;
     let state: Value = serde_json::from_slice(&bytes)
         .map_err(|e| ApiError::from_json(&e, "state file", "invalid_request"))?;
-    let req = rebalance_request_from_state(state, a.preset, a.seed, a.budget)?;
+    let mut req = rebalance_request_from_state(state, a.preset, a.seed, a.budget)?;
+    req.time_window = a.time_window.or(req.time_window);
+    req.hour_of_day = a.hour_of_day.or(req.hour_of_day);
     let resp = solver_core::rebalance(&instance, &req)?;
     emit(&resp, a.out.as_deref())
 }
@@ -268,6 +294,37 @@ mod tests {
         for bad in ["", "ms", "abc", "-5ms", "0", "0ms", "1m", "NaNs", "infs"] {
             assert!(parse_budget_ms(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn time_window_flags() {
+        let plan = ["solver", "plan", "--instance", "i", "--p-max", "3"];
+        let c =
+            Cli::try_parse_from(plan.into_iter().chain(["--time-window", "evening_rush"])).unwrap();
+        match c.command {
+            Some(Command::Plan(p)) => {
+                assert_eq!(p.time_window.as_deref(), Some("evening_rush"));
+                assert_eq!(p.hour_of_day, None);
+            }
+            other => panic!("{other:?}"),
+        }
+        let rebalance = ["solver", "rebalance", "--instance", "i", "--state", "s"];
+        let c = Cli::try_parse_from(rebalance.into_iter().chain(["--hour-of-day", "23"])).unwrap();
+        match c.command {
+            Some(Command::Rebalance(r)) => assert_eq!(r.hour_of_day, Some(23)),
+            other => panic!("{other:?}"),
+        }
+        assert!(Cli::try_parse_from(plan.into_iter().chain(["--hour-of-day", "24"])).is_err());
+
+        let req = rebalance_request_from_state(
+            json!({"units": [], "time_window": "late_night", "hour_of_day": 2}),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(req.time_window.as_deref(), Some("late_night"));
+        assert_eq!(req.hour_of_day, Some(2));
     }
 
     #[test]

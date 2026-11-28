@@ -23,6 +23,13 @@ pub enum SolveError {
     /// No doctrinally feasible allocation exists for the request.
     #[error("infeasible: {0}")]
     Infeasible(String),
+    /// Unknown window id, unmatched hour, or window parameters against an
+    /// instance without a `time_windows` catalog.
+    #[error("invalid time window: {0}")]
+    InvalidTimeWindow(String),
+    /// `hour_of_day` lies outside the explicitly requested `time_window`.
+    #[error("conflicting time window: {0}")]
+    ConflictingTimeWindow(String),
     #[error("not implemented: {0}")]
     NotImplemented(String),
 }
@@ -36,6 +43,8 @@ impl SolveError {
             Self::FleetPoolExceeded(_) => "fleet_pool_exceeded",
             Self::DoctrineViolation(_) => "doctrine_violation",
             Self::Infeasible(_) => "infeasible",
+            Self::InvalidTimeWindow(_) => "invalid_time_window",
+            Self::ConflictingTimeWindow(_) => "conflicting_time_window",
             Self::NotImplemented(_) => "not_implemented",
         }
     }
@@ -48,6 +57,8 @@ impl SolveError {
             | Self::FleetPoolExceeded(m)
             | Self::DoctrineViolation(m)
             | Self::Infeasible(m)
+            | Self::InvalidTimeWindow(m)
+            | Self::ConflictingTimeWindow(m)
             | Self::NotImplemented(m) => m,
         }
     }

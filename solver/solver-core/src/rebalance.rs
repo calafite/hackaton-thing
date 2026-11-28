@@ -231,7 +231,7 @@ impl Search<'_> {
         for pb in 0..self.p.n_pbs() {
             for t in 0..nt {
                 let c = self.state.cnt[pb * nt + t];
-                if c > 0 && c < self.p.min_group(pb, t) {
+                if c > 0 && (c < self.p.min_group(pb, t) || !self.p.is_allowed(pb, t)) {
                     v.push((pb, t));
                 }
             }
@@ -385,7 +385,9 @@ pub fn rebalance(
         )));
     }
     let params = request.resolved_params()?;
-    let problem = Problem::build(instance, &params)?;
+    let window =
+        instance.resolve_time_window(request.time_window.as_deref(), request.hour_of_day)?;
+    let problem = Problem::build_for_window(instance, &params, window)?;
     let p = &problem;
     let built = Instant::now();
     let nt = p.n_unit_types();
@@ -415,14 +417,29 @@ pub fn rebalance(
                 let pb = p
                     .pb_index(pb_id)
                     .ok_or_else(|| bad(format!("unit '{id}': unknown current_pb_id {pb_id}")))?;
-                if !p.is_allowed(pb, t) {
+                if p.is_allowed(pb, t) {
+                    pre_cnt[pb * nt + t] += 1;
+                } else if p.time_window.is_some()
+                    && instance.base_points[pb]
+                        .allowed_unit_types
+                        .contains(&u.unit_type)
+                {
+                    // Statically eligible but excluded by the active window's
+                    // tier override: the unit covers nothing where it stands and
+                    // its withdrawal is a mandatory safety move (specs/05 §5).
+                    warnings.push(format!(
+                        "unit '{id}' ({}) at base point pb_id={pb_id} is ineligible there during time window '{}' ({:?}); scheduling a mandatory safety relocation",
+                        u.unit_type,
+                        p.time_window.as_deref().unwrap_or_default(),
+                        p.pb_tier[pb]
+                    ));
+                } else {
                     return Err(SolveError::DoctrineViolation(format!(
                         "unit '{id}' ({}) is stationed at base point pb_id={pb_id} ({:?}), which does not allow that unit type",
                         u.unit_type, p.pb_tier[pb]
                     )));
                 }
                 cnt[pb * nt + t] += 1;
-                pre_cnt[pb * nt + t] += 1;
                 Some(pb)
             }
             UnitState::BusyOnIncident => {
@@ -527,12 +544,19 @@ pub fn rebalance(
         });
         let Some(c) = fix else {
             for (pb, t) in viol {
-                warnings.push(format!(
-                    "unpaired {} at base point pb_id={} (min group {}) could not be repaired within the move limits",
-                    p.unit_types[t].name,
-                    p.pb_ids[pb],
-                    p.min_group(pb, t)
-                ));
+                warnings.push(if p.is_allowed(pb, t) {
+                    format!(
+                        "unpaired {} at base point pb_id={} (min group {}) could not be repaired within the move limits",
+                        p.unit_types[t].name,
+                        p.pb_ids[pb],
+                        p.min_group(pb, t)
+                    )
+                } else {
+                    format!(
+                        "{} at base point pb_id={} is ineligible there in the active time window and could not be withdrawn within the move limits",
+                        p.unit_types[t].name, p.pb_ids[pb]
+                    )
+                });
             }
             break;
         };
@@ -591,8 +615,14 @@ pub fn rebalance(
         let gain_pct = -100.0 * c.d_unc / p.total_demand;
         let reason = if m.safety {
             format!(
-                "Mandatory safety move: restores {} pairing doctrine ({:+.2} pp city risk covered)",
-                p.unit_types[c.t].name, gain_pct
+                "Mandatory safety move: restores {} {} doctrine ({:+.2} pp city risk covered)",
+                p.unit_types[c.t].name,
+                if p.is_allowed(c.from, c.t) {
+                    "pairing"
+                } else {
+                    "time-window eligibility"
+                },
+                gain_pct
             )
         } else {
             format!(
@@ -706,6 +736,7 @@ pub fn rebalance(
         meta: RebalanceMeta {
             seed: request.solver.as_ref().and_then(|s| s.seed).unwrap_or(0),
             elapsed_ms: started.elapsed().as_millis() as u64,
+            time_window: p.time_window.clone(),
             extra,
         },
     })

@@ -42,6 +42,8 @@ fn busy(id: &str, ty: &str, cell: u32, prior: Option<u32>) -> UnitStatus {
 
 fn req(preset: Preset, units: Vec<UnitStatus>) -> RebalanceRequest {
     RebalanceRequest {
+        time_window: None,
+        hour_of_day: None,
         schema: 1,
         instance_ref: Some("x".into()),
         instance: None,
@@ -327,6 +329,7 @@ fn unit_spec(name: &str, tiers: &[ZoneTier], pair: Option<u32>) -> UnitSpec {
 
 fn cell(id: u32, region: &str, crimes: f64) -> Microzone {
     Microzone {
+        by_time_window: None,
         cell_id: id,
         h3_index: format!("h3_{id}"),
         lat: -23.5,
@@ -378,6 +381,7 @@ fn region(id: &str, max_units: u32) -> Region {
 
 fn link(from: u32, to: u32, minutes: f64) -> TravelPbToPb {
     TravelPbToPb {
+        congestion_by_window: None,
         from_pb_id: from,
         to_pb_id: to,
         car_minutes: minutes,
@@ -387,6 +391,7 @@ fn link(from: u32, to: u32, minutes: f64) -> TravelPbToPb {
 
 fn edge(pb_id: u32, cell_id: u32, minutes: f64) -> TravelPbToCell {
     TravelPbToCell {
+        congestion_by_window: None,
         pb_id,
         cell_id,
         car_minutes: minutes,
@@ -402,8 +407,10 @@ fn tiny() -> Instance {
     use ZoneTier::*;
     let all = ["StandardPatrol", "MotoPatrol", "TacticalUnit"];
     Instance {
+        time_windows: None,
         schema: 1,
         metadata: Metadata {
+            default_time_window: None,
             instance_id: "tiny".into(),
             region_name: "test".into(),
             data_source: "unit-test".into(),
