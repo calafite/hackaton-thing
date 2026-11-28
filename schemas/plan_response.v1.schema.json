@@ -90,7 +90,8 @@
       "properties": {
         "algo": { "type": "string" },
         "seed": { "type": "integer" },
-        "elapsed_ms": { "type": "integer", "minimum": 0 }
+        "elapsed_ms": { "type": "integer", "minimum": 0 },
+        "time_window": { "type": ["string", "null"] }
       }
     }
   }

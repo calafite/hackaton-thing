@@ -11,7 +11,7 @@ Living specification suite for **PatrolOpt** — an operational decision-support
 
 | ID | Document | Core Responsibilities & Contents |
 |---|---|---|
-| **01** | [01-architecture-and-scope.md](01-architecture-and-scope.md) | Problem framing ("High-Risk Enclave Problem"), rationale for pivoting from multi-scenario CVaR to operational doctrine & dynamic redeployment, São Paulo data context, and hackathon MVP guardrails. |
+| **01** | [01-architecture-and-scope.md](01-architecture-and-scope.md) | Problem framing ("High-Risk Enclave Problem"), rationale for pivoting from multi-scenario CVaR to operational doctrine & dynamic redeployment, `TimeWindow` $\to$ `ResolvedProblem` architectural separation, São Paulo data context, and hackathon MVP guardrails. |
 | **02** | [02-spatial-and-demand-model.md](02-spatial-and-demand-model.md) | Spatial decoupling between H3 res-9 demand microzones ($I$) and OSM Candidate Base Points ($J$), OSRM/OSMnx road travel-time matrices ($t_{ij}, t_{jj'}$), Composite Demand Index ($D_i$), and probabilistic saturation coverage $1 - \prod(1 - p_{ij,t})$. |
 | **03** | [03-operational-doctrine.md](03-operational-doctrine.md) | Policing doctrine rules: `ZoneTier` accessibility/risk tiers, 3-class `UnitType` catalog, perimeter containment vs. interior entry, tactical force pairing (`min_paired_units >= 2`), `max_units` stacking caps, and regional equity floors. |
 | **04** | [04-fleet-sizing-and-shift-planning.md](04-fleet-sizing-and-shift-planning.md) | Shift planning formulation: marginal cost-benefit objective, sub-100 ms incremental efficiency frontier ($P = 1 \dots P_{\max}$), SLA gating, and diminishing-returns "elbow" detection for optimal $P^*$. |
@@ -37,7 +37,8 @@ To keep Rust types, Python ETL fields, TypeScript interfaces, and pitches to Bra
 | `UnitType::TacticalUnit` | *Unidade Tática / Força Tática / BAEP / ROTA* | Reinforced tactical vehicle/squad permitted in `HighArmedRisk` zones when deployed in pairs (`min_paired_units >= 2`). |
 | `UnitState::Available` | *Disponível (em patrulhamento / PB)* | Unit actively stationed at a Base Point generating preventive coverage. |
 | `UnitState::BusyOnIncident` | *Em Ocorrência (empenhada)* | Unit dispatched to an active call; locked until `release_eta` and contributing zero preventive coverage. |
-| `WeightedCrimes` | *Crimes Ponderados (B.O.s SSP-SP)* | Deduplicated SSP-SP *Boletins de Ocorrência* weighted by offense severity/urgency. |
+| `TimeWindow` ($w \in \mathcal{W}$) | *Turno / Janela Horária Operacional* | Discrete diurnal operational slice (e.g., `morning_06_12`, `afternoon_12_18`, `evening_18_00`, `late_night_00_06`) slicing SSP-SP `HORA_OCORRENCIA` crime intensity, diurnal urban circulation POIs, and São Paulo rush-hour vs. late-night travel times $t_{ij}(w), t_{jj'}(w)$; resolved into a flat `ResolvedProblem` in `solver-core` prior to search. |
+| `WeightedCrimes` | *Crimes Ponderados (B.O.s SSP-SP)* | Deduplicated SSP-SP *Boletins de Ocorrência* weighted by offense severity/urgency (sliced per active `TimeWindow` when `HORA_OCORRENCIA` windows are enabled). |
 
 ---
 
@@ -45,7 +46,9 @@ To keep Rust types, Python ETL fields, TypeScript interfaces, and pitches to Bra
 
 As additional specification notes are added, the items below track parameter choices to lock down before or during ETL/UI implementation:
 
-- [ ] **SSP-SP Offense Severity Weights**: Exact numerical weights across *naturezas* (e.g., *roubo de veículo*, *roubo de transeunte/celular*, *furto*, *latrocínio*) and shift time-of-day slicing (morning / afternoon / night / weekend).
-- [ ] **Coverage Kernel Calibration ($p_{ij,t}$)**: Choice between logistic S-curve decay vs. piecewise exponential decay over road travel time $t_{ij}$, and exact cutoff minutes per `UnitType`.
+- [ ] **SSP-SP Offense Severity Weights**: Exact numerical weights across *naturezas* (e.g., *roubo de veículo*, *roubo de transeunte/celular*, *furto*, *latrocínio*) and fallback handling for missing or `00:00`-defaulted `HORA_OCORRENCIA` timestamps.
+- [ ] **`TimeWindow` Partition & Traffic Congestion Profiles**: Finalize canonical window boundaries (`morning_06_12`, `afternoon_12_18`, `evening_18_00`, `late_night_00_06` vs. PMESP patrol shift rosters and weekday/weekend splits), diurnal `CirculationPOI` multipliers (daytime office/transit vs. evening nightlife/residential exposure), and São Paulo peak vs. off-peak congestion multipliers on $t_{ij}(w), t_{jj'}(w)$ (versus precomputed multi-profile OSRM matrices).
+- [ ] **Coverage Kernel Calibration ($p_{ij,t}$)**: Choice between logistic S-curve decay vs. piecewise exponential decay over road travel time $t_{ij}(w)$, and exact cutoff minutes per `UnitType`.
 - [ ] **Pilot Study Bounding Box in São Paulo**: Whether the default live demo instance covers the entire municipality of São Paulo (~3,300 H3 res-9 hexes at city scale is actually ~10,000–14,000 hexes for all 1,521 km², or ~2,500–4,000 hexes for Expanded Center + South/West/East corridor) vs. selectable sub-command zones.
 - [ ] **Fleet Composition Rule in `/plan`**: When sweeping $P = 1 \dots P_{\max}$, whether unit mix follows a fixed doctrinal ratio (e.g., 70% `StandardPatrol`, 20% `MotoPatrol`, 10% `TacticalUnit`), optimizes over an available garage pool per type, or optimizes homogeneous `StandardPatrol` baseline with optional tactical/moto pools. *(Both pool-bounded and ratio-scheduled modes are supported by the schema in Spec 04 & Spec 06.)*
+- [ ] **Cross-Shift `TimeWindow` Handover Coupling**: Whether consecutive shift planning simply passes pre-committed `busy_units` from the outgoing shift or also applies soft Base-Point continuity penalties to avoid unnecessary shift-change relocations.

@@ -14,6 +14,8 @@
     "schema": { "const": 1 },
     "instance_ref": { "type": "string" },
     "instance": { "$ref": "instance.v1.schema.json" },
+    "time_window": { "type": "string" },
+    "hour_of_day": { "type": "integer", "minimum": 0, "maximum": 23 },
     "preset": {
       "type": "string",
       "enum": ["stable_low_move", "balanced", "max_response"]
