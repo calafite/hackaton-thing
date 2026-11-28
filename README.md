@@ -1,199 +1,218 @@
 # YAMA
 
-**YAMA** is a decision-support system that tells a police command *where to
-station its patrol vehicles* so that the areas with the most crime risk are
-reached fastest. It reads historical crime data, builds a risk map of the
-city, and computes the best base position for every available vehicle — while
-respecting where each type of vehicle is allowed to go.
+O **YAMA** é um sistema de apoio à decisão que indica a um comando de polícia
+*onde posicionar suas viaturas* para que as áreas com maior risco de crime
+sejam alcançadas mais rápido. Ele lê dados históricos de criminalidade, monta
+um mapa de risco da cidade e calcula a melhor posição-base para cada veículo
+disponível, respeitando onde cada tipo de veículo pode circular.
 
-It is a **prevention** tool: it positions vehicles before incidents happen. It
-does not dispatch cars to live calls and it does not predict individual crimes.
+É uma ferramenta de **prevenção**: posiciona os veículos antes que as
+ocorrências aconteçam. Não despacha viaturas para chamados em andamento e não
+prevê crimes individuais.
 
-> Status: hackathon prototype. Results are model estimates on public data, not
-> operational recommendations. See [Limitations](#limitations).
+> Situação: protótipo de hackathon. Os resultados são estimativas do modelo
+> sobre dados públicos, não recomendações operacionais. Veja
+> [Limitações](#limitações).
 
 ---
 
-## 1. What the project is
+## 1. O que é o projeto
 
-A three-tier application:
+Uma aplicação em três camadas:
 
-| Tier | Folder | What it does |
+| Camada | Pasta | O que faz |
 |---|---|---|
-| **Solver** (Rust) | `solver/` | The optimisation engine and its HTTP API / CLI. All placement logic lives here. |
-| **Data pipeline** (Python) | `etl/` | Turns raw crime reports and map data into an *instance*: a JSON file describing areas, demand, candidate base points and travel times. |
-| **Web app** (React) | `web/` | Lets a user pick a dataset, set how many vehicles of each type exist, run the solver and read the result on a map in plain language. |
+| **Solver** (Rust) | `solver/` | O motor de otimização e sua API HTTP / linha de comando. Toda a lógica de posicionamento fica aqui. |
+| **Pipeline de dados** (Python) | `etl/` | Transforma boletins de ocorrência e dados de mapa em uma *instância*: um arquivo JSON que descreve áreas, demanda, pontos-base candidatos e tempos de deslocamento. |
+| **Aplicação web** (React) | `web/` | Permite escolher um conjunto de dados, informar quantos veículos de cada tipo existem, rodar o solver e ler o resultado em um mapa, em linguagem simples. |
 
-The three tiers talk through versioned JSON contracts in `schemas/`. The formal
-model and doctrine rules are specified in `ARCHITECTURE.md` and `specs/`.
+As três camadas se comunicam por contratos JSON versionados em `schemas/`. O
+modelo formal e as regras de doutrina estão especificados em `ARCHITECTURE.md`
+e em `specs/`.
 
-**What the solver decides**
+**O que o solver decide**
 
-- **Where each vehicle goes.** Each standard patrol car, motorcycle and
-  tactical team is assigned to a base point.
-- **How much each added vehicle helps.** A fleet-sizing curve shows coverage
-  for every fleet size, where returns start to diminish, and the smallest
-  fleet that meets the service targets.
-- **How to react when vehicles get busy.** `/rebalance` proposes a small
-  number of relocations to cover the gap left by units tied up on incidents.
+- **Para onde vai cada veículo.** Cada viatura padrão, moto e equipe tática é
+  atribuída a um ponto-base.
+- **Quanto cada veículo adicional ajuda.** Uma curva de dimensionamento mostra
+  a cobertura para cada tamanho de frota, onde os ganhos começam a diminuir e
+  a menor frota que atende às metas de serviço.
+- **Como reagir quando veículos ficam ocupados.** O `/rebalance` propõe um
+  pequeno número de realocações para cobrir a lacuna deixada por unidades
+  empenhadas em ocorrências.
 
-**Rules it always respects**
+**Regras que ele sempre respeita**
 
-- Forbidden zones: a vehicle type is never placed where it is not allowed
-  (for example, only tactical teams enter high armed-risk areas, and only in
-  pairs; other vehicles cover those areas from the perimeter).
-- Per-type fleet limits: it never uses more vehicles of a type than exist.
-- Per-site and per-district capacity limits.
-- District fairness: every district has a minimum coverage target, so the
-  plan cannot simply pile every vehicle onto the city centre.
+- Zonas proibidas: um tipo de veículo nunca é colocado onde não é permitido
+  (por exemplo, só equipes táticas entram em áreas de alto risco armado, e
+  apenas em duplas; os demais veículos cobrem essas áreas a partir do
+  perímetro).
+- Limites de frota por tipo: nunca usa mais veículos de um tipo do que existem.
+- Limites de capacidade por ponto-base e por distrito.
+- Equidade entre distritos: cada distrito tem uma meta mínima de cobertura,
+  de modo que o plano não pode simplesmente concentrar todos os veículos no
+  centro da cidade.
 
-## 2. Impact
+## 2. Impacto
 
-The problem YAMA addresses is the mismatch between where crime happens and
-where policing effort goes.
+O problema que o YAMA enfrenta é o descompasso entre onde o crime acontece e
+onde o esforço policial é aplicado.
 
-- **The mismatch is measurable.** Using Rio de Janeiro's open ISP data
-  (`etl/isp_map.py`, map in `maps/isp-crime-police.html`), the rank correlation
-  between recorded crime and recorded police activity is about 0.65 across the
-  state and only about 0.44 inside the capital. Note that "activity" there
-  means recorded enforcement output, not deployed vehicles.
-- **Positioning changes outcomes in the model.** On the São Paulo instance
-  (8,896 areas, 800 candidate base points, 284,941 deduplicated incident
-  reports), placing an assumed fleet of 120 vehicles gives 87.1% modeled risk
-  coverage at a 2.8-minute modeled mean response, and meets every district
-  minimum from 112 vehicles up. With 30 vehicles the same model covers 44%.
-- **It makes trade-offs visible.** A commander can see what one more vehicle
-  buys, which districts are left under their minimum, and what happens when
-  units become unavailable.
+- **O descompasso é mensurável.** Com os dados abertos do ISP do Rio de
+  Janeiro (`etl/isp_map.py`, mapa em `maps/isp-crime-police.html`), a
+  correlação de postos entre crimes registrados e atividade policial
+  registrada é de cerca de 0,65 no estado e de apenas cerca de 0,44 na
+  capital. Atenção: "atividade", nesse caso, significa produção de
+  policiamento registrada, não viaturas empregadas.
+- **O posicionamento muda os resultados no modelo.** Na instância de São
+  Paulo (8.896 áreas, 800 pontos-base candidatos, 284.941 boletins de
+  ocorrência sem duplicatas), posicionar uma frota suposta de 120 veículos
+  resulta em 87,1% de cobertura de risco modelada, com tempo médio de resposta
+  modelado de 2,8 minutos, e atende ao mínimo de todos os distritos a partir
+  de 112 veículos. Com 30 veículos, o mesmo modelo cobre 44%.
+- **Torna as escolhas visíveis.** Um comandante consegue ver o que um veículo
+  a mais acrescenta, quais distritos ficam abaixo do mínimo e o que acontece
+  quando unidades ficam indisponíveis.
 
-These numbers are outputs of the model on assumed fleet sizes and estimated
-travel times. They show what the tool computes; they are not measured
-real-world effects.
+Esses números são saídas do modelo com tamanhos de frota supostos e tempos de
+deslocamento estimados. Mostram o que a ferramenta calcula; não são efeitos
+medidos no mundo real.
 
-## 3. How it innovates
+## 3. Como inova
 
-- **Two classic location models combined.** Maximal covering (cover as much
-  demand as possible) plus a p-median term (keep demand-weighted response time
-  low), instead of either alone.
-- **Coverage that fades with travel time.** A vehicle does not cover a fixed
-  radius. Its effect on an area decays smoothly with travel time, and several
-  vehicles reaching the same area add up with diminishing returns.
-- **Policing doctrine as hard constraints.** Zone access tiers, perimeter
-  containment of high-risk enclaves, mandatory tactical pairing and site
-  capacity are enforced by the solver, not left to the operator.
-- **Mixed fleets with real limits.** Each vehicle type has its own speed,
-  reach, access rules and available count.
-- **Fairness built in.** District minimums and a worst-district term keep the
-  plan from optimising the average at the expense of the periphery.
-- **Uses the whole fleet.** Every available vehicle is placed while it still
-  adds coverage; the diminishing-returns point is reported as information.
-- **Time of day.** Optional time windows change demand, zone tiers and travel
-  times per shift.
-- **Fast enough to be interactive.** The full São Paulo instance solves in
-  about one second; small instances in about 0.1 seconds. The same seed always
-  gives the same answer.
-- **Explains itself.** The web app describes every number in plain language
-  and states what each number does *not* mean.
+- **Dois modelos clássicos de localização combinados.** Máxima cobertura
+  (cobrir o máximo possível de demanda) mais um termo de p-mediana (manter
+  baixo o tempo de resposta ponderado pela demanda), em vez de apenas um
+  deles.
+- **Cobertura que enfraquece com o tempo de deslocamento.** Um veículo não
+  cobre um raio fixo. Seu efeito sobre uma área diminui suavemente com o tempo
+  de deslocamento, e vários veículos que alcançam a mesma área se somam com
+  retornos decrescentes.
+- **Doutrina policial como restrição rígida.** Níveis de acesso por zona,
+  contenção pelo perímetro de enclaves de alto risco, pareamento obrigatório
+  de equipes táticas e capacidade por ponto são impostos pelo solver, não
+  deixados para o operador.
+- **Frotas mistas com limites reais.** Cada tipo de veículo tem sua própria
+  velocidade, alcance, regras de acesso e quantidade disponível.
+- **Equidade embutida.** Mínimos por distrito e um termo para o distrito pior
+  atendido impedem que o plano otimize a média às custas da periferia.
+- **Usa a frota inteira.** Todo veículo disponível é posicionado enquanto
+  ainda acrescenta cobertura; o ponto de retornos decrescentes é informado
+  apenas como referência.
+- **Hora do dia.** Janelas de horário opcionais alteram demanda, níveis de
+  zona e tempos de deslocamento por turno.
+- **Rápido o bastante para ser interativo.** A instância completa de São Paulo
+  é resolvida em cerca de um segundo; instâncias pequenas, em cerca de 0,1
+  segundo. A mesma semente sempre produz a mesma resposta.
+- **Explica a si mesmo.** A aplicação web descreve cada número em linguagem
+  simples e diz o que cada número *não* significa.
 
-## 4. How it would be applied in real life
+## 4. Como seria aplicado na vida real
 
-1. **Before a shift**, the planning cell loads the city dataset, enters how
-   many vehicles of each type are available tonight, picks a profile
-   (steady, balanced, faster response) and runs the plan.
-2. **The output** is a list of vehicle-to-base-point assignments, a coverage
-   map, district-by-district coverage against targets, and the fleet-sizing
-   curve.
-3. **During the shift**, when units are tied up, `/rebalance` suggests at most
-   a few short relocations, only when the gain outweighs the cost of moving.
-4. **For budgeting**, the sizing curve answers "how many vehicles do we need
-   to meet our targets?" and "what does each extra vehicle buy?".
+1. **Antes do turno**, a equipe de planejamento carrega o conjunto de dados da
+   cidade, informa quantos veículos de cada tipo estão disponíveis naquela
+   noite, escolhe um perfil (estável, equilibrado, resposta mais rápida) e
+   gera o plano.
+2. **A saída** é uma lista de atribuições de veículo a ponto-base, um mapa de
+   cobertura, a cobertura de cada distrito comparada à meta e a curva de
+   dimensionamento da frota.
+3. **Durante o turno**, quando unidades ficam empenhadas, o `/rebalance`
+   sugere no máximo algumas realocações curtas, e só quando o ganho compensa
+   o custo de mover.
+4. **Para orçamento**, a curva de dimensionamento responde "de quantos
+   veículos precisamos para atingir as metas?" e "o que cada veículo a mais
+   acrescenta?".
 
-What a real deployment would still need:
+O que uma implantação real ainda exigiria:
 
-- The agency's own data: actual roster, real base points, road travel times
-  with traffic, and current restricted-area intelligence.
-- Validation of the coverage model against historical response times.
-- Review by the people accountable for deployment decisions. YAMA supports a
-  decision; it should not make it.
-- Attention to feedback loops: recorded crime reflects where police already
-  look, so the demand map should be audited for bias.
+- Os dados da própria corporação: efetivo real, pontos-base reais, tempos de
+  deslocamento por via com trânsito e inteligência atualizada sobre áreas
+  restritas.
+- Validação do modelo de cobertura contra tempos de resposta históricos.
+- Revisão pelas pessoas responsáveis pelas decisões de emprego. O YAMA apoia
+  uma decisão; não deve tomá-la.
+- Atenção a ciclos de retroalimentação: o crime registrado reflete onde a
+  polícia já atua, então o mapa de demanda deve ser auditado quanto a viés.
 
-## 5. Tools, models and APIs used
+## 5. Ferramentas, modelos e APIs utilizados
 
-**Languages and frameworks**
+**Linguagens e frameworks**
 
-| Area | Tools |
+| Área | Ferramentas |
 |---|---|
-| Solver | Rust (edition 2024), `serde` / `serde_json`, `rand` + `rand_chacha` (seeded randomness), `thiserror`, `axum` + `tokio` (HTTP), `clap` (CLI), `tracing` (logs) |
-| Data pipeline | Python 3.11+, `pandas`, `geopandas`, `h3`, `scipy`, `pyarrow`, `python-calamine`, `openpyxl`, `requests`, `jsonschema`; optional `osmnx`; `pytest`, `ruff` |
+| Solver | Rust (edição 2024), `serde` / `serde_json`, `rand` + `rand_chacha` (aleatoriedade com semente), `thiserror`, `axum` + `tokio` (HTTP), `clap` (linha de comando), `tracing` (logs) |
+| Pipeline de dados | Python 3.11+, `pandas`, `geopandas`, `h3`, `scipy`, `pyarrow`, `python-calamine`, `openpyxl`, `requests`, `jsonschema`; `osmnx` opcional; `pytest`, `ruff` |
 | Web | React 18, TypeScript, Vite 6, MapLibre GL JS, `h3-js` |
 
-**Mathematical models**
+**Modelos matemáticos**
 
-- Maximal Covering Location Problem (Church & ReVelle, 1974) with
-  probabilistic, saturating coverage.
-- p-median (demand-weighted response time).
-- Logistic decay of coverage with travel time, per vehicle type.
-- Equity terms: per-district coverage floors and a worst-district (maximin)
-  term.
-- Search: greedy construction, Teitz–Bart swap local search, and seeded
-  iterated local search; greedy best-improvement for rebalancing.
-- Demand: severity-weighted crime counts on H3 hexagons, log-compressed and
-  scaled by population density and circulation.
+- Problema de Localização de Máxima Cobertura (Church & ReVelle, 1974) com
+  cobertura probabilística e saturante.
+- p-mediana (tempo de resposta ponderado pela demanda).
+- Decaimento logístico da cobertura com o tempo de deslocamento, por tipo de
+  veículo.
+- Termos de equidade: pisos de cobertura por distrito e um termo para o
+  distrito pior atendido (maximin).
+- Busca: construção gulosa, busca local por trocas de Teitz–Bart e busca
+  local iterada com semente; melhor melhoria gulosa para o rebalanceamento.
+- Demanda: contagem de crimes ponderada por gravidade em hexágonos H3,
+  comprimida por logaritmo e escalada por densidade populacional e circulação.
 
-**AI models.** The application itself uses no machine-learning or language
-model. The in-app assistant is rule-based. AI coding agents were used to help
-write the code.
+**Modelos de IA.** A aplicação em si não usa nenhum modelo de aprendizado de
+máquina nem de linguagem. O assistente dentro da aplicação é baseado em
+regras. Agentes de programação com IA foram usados para ajudar a escrever o
+código.
 
-**Data sources and external services**
+**Fontes de dados e serviços externos**
 
-| Source | Used for |
+| Fonte | Uso |
 |---|---|
-| SSP-SP *boletins de ocorrência* export (`SPDadosCriminais_2026.xlsx`) | Geocoded crime reports for São Paulo |
-| dadoscrimesp (delegacia areas + Censo 2022 population) | District polygons and population |
-| ISP-RJ open data (`ispdados.rj.gov.br`) | Rio crime-vs-police-activity analysis |
-| GeoSampa / IBGE Censo 2022 | Context layers for the hexagon dataset (`etl/hex_dataset.py`) |
-| OpenStreetMap via `osmnx` (optional) | Street-snapped base points, road travel times |
-| OpenFreeMap vector tiles | Basemap in the web app (no API key) |
-| Uber H3 | Hexagonal grid for areas |
+| Exportação de boletins de ocorrência da SSP-SP (`SPDadosCriminais_2026.xlsx`) | Ocorrências georreferenciadas de São Paulo |
+| dadoscrimesp (áreas de delegacias + população do Censo 2022) | Polígonos dos distritos e população |
+| Dados abertos do ISP-RJ (`ispdados.rj.gov.br`) | Análise de crime versus atividade policial no Rio |
+| GeoSampa / IBGE Censo 2022 | Camadas de contexto para o conjunto de dados em hexágonos (`etl/hex_dataset.py`) |
+| OpenStreetMap via `osmnx` (opcional) | Pontos-base ajustados às vias, tempos de deslocamento por via |
+| Blocos vetoriais do OpenFreeMap | Mapa-base da aplicação web (sem chave de API) |
+| Uber H3 | Grade hexagonal das áreas |
 
-**Solver HTTP API** (served by `solver-api`, also under the `/api` prefix)
+**API HTTP do solver** (servida pelo `solver-api`, também sob o prefixo `/api`)
 
-| Method | Path | Purpose |
+| Método | Caminho | Finalidade |
 |---|---|---|
-| GET | `/healthz` | Liveness check |
-| GET | `/instances` | Names of available instance files |
-| GET | `/instances/{ref}` | One instance as JSON |
-| POST | `/plan` | Place the fleet and return the sizing curve |
-| POST | `/rebalance` | Propose relocations for a given fleet state |
+| GET | `/healthz` | Verificação de disponibilidade |
+| GET | `/instances` | Nomes dos arquivos de instância disponíveis |
+| GET | `/instances/{ref}` | Uma instância em JSON |
+| POST | `/plan` | Posiciona a frota e devolve a curva de dimensionamento |
+| POST | `/rebalance` | Propõe realocações para um dado estado da frota |
 
-Errors are always `{"error": {"code": "...", "message": "..."}}`.
+Os erros têm sempre o formato `{"error": {"code": "...", "message": "..."}}`.
 
 ---
 
-## Run everything from zero
+## Como rodar tudo do zero
 
-### Prerequisites
+### Pré-requisitos
 
-| Tool | Version | Needed for |
+| Ferramenta | Versão | Necessária para |
 |---|---|---|
-| Git | any recent | Cloning |
-| Rust toolchain (`rustup`, `cargo`) | 1.85 or newer (edition 2024) | Solver |
-| Node.js + npm | Node 20 or newer | Web app |
-| Python | 3.11 or newer | Data pipeline and its tests (optional for just running the app) |
+| Git | qualquer versão recente | Clonar o repositório |
+| Toolchain do Rust (`rustup`, `cargo`) | 1.85 ou mais nova (edição 2024) | Solver |
+| Node.js + npm | Node 20 ou mais novo | Aplicação web |
+| Python | 3.11 ou mais novo | Pipeline de dados e seus testes (opcional para apenas rodar a aplicação) |
 
-Internet access is needed to download packages and, at runtime, for the map
-tiles. The instance files needed to run the app are already in the repository
-(`data/processed/`), so the data pipeline is optional.
+É preciso acesso à internet para baixar os pacotes e, em execução, para os
+blocos do mapa. Os arquivos de instância necessários para rodar a aplicação já
+estão no repositório (`data/processed/`), então o pipeline de dados é
+opcional.
 
-### 1. Clone
+### 1. Clonar
 
 ```bash
 git clone git@github.com:calafite/hackaton-thing.git
 cd hackaton-thing
 ```
 
-### 2. Build and start the solver
+### 2. Compilar e iniciar o solver
 
 ```bash
 cd solver
@@ -201,13 +220,13 @@ cargo build --release -p solver-api
 ./target/release/solver --port 8080 --instances-dir ../data/processed
 ```
 
-Leave it running. Check it from another terminal:
+Deixe-o rodando. Verifique em outro terminal:
 
 ```bash
 curl http://127.0.0.1:8080/healthz        # {"status":"ok"}
 ```
 
-### 3. Install and start the web app
+### 3. Instalar e iniciar a aplicação web
 
 ```bash
 cd web
@@ -215,33 +234,34 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:5173>. The left panel should report that the Rust
-planning service is connected. Pick a sample dataset, adjust the vehicles
-available per type, and create a plan.
+Abra <http://localhost:5173>. O painel da esquerda deve indicar que o serviço
+de planejamento em Rust está conectado. Escolha um conjunto de dados de
+exemplo, ajuste os veículos disponíveis por tipo e gere um plano.
 
-If the solver is not reachable, the web app falls back to a small in-browser
-demo solver and labels its results as a demo.
+Se o solver não estiver acessível, a aplicação web recorre a um pequeno solver
+de demonstração no navegador e identifica os resultados como demonstração.
 
-### 4. (Optional) Rebuild the data
+### 4. (Opcional) Reconstruir os dados
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"          # add ",osm" inside the brackets for OSM routing
+.venv/bin/pip install -e ".[dev]"          # acrescente ",osm" dentro dos colchetes para roteamento via OSM
 .venv/bin/python -m etl.pipeline --shift all --routing haversine \
     --out data/processed/instance.json --small-out data/processed/instance.small.json
 .venv/bin/python -m etl.pipeline --shift night --routing haversine \
     --out data/processed/instance.night.json --small-out data/processed/instance.night.small.json
 ```
 
-The raw SSP-SP export (`data/raw/SPDadosCriminais_2026.xlsx`, about 134 MB) is
-not in the repository because it exceeds GitHub's file-size limit. Download it
-from the SSP-SP open-data portal and place it at that path. If the file is
-missing, the pipeline says so loudly and builds a synthetic instance instead.
+A exportação bruta da SSP-SP (`data/raw/SPDadosCriminais_2026.xlsx`, cerca de
+134 MB) não está no repositório porque ultrapassa o limite de tamanho de
+arquivo do GitHub. Baixe-a no portal de dados abertos da SSP-SP e coloque-a
+nesse caminho. Se o arquivo estiver ausente, o pipeline avisa de forma clara e
+gera uma instância sintética no lugar.
 
-To use the new files as web samples, copy the two `*.small.json` files into
-`web/public/examples/`.
+Para usar os novos arquivos como exemplos na web, copie os dois arquivos
+`*.small.json` para `web/public/examples/`.
 
-### 5. Run the tests
+### 5. Rodar os testes
 
 ```bash
 cd solver && cargo fmt --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
@@ -249,58 +269,58 @@ cd solver && cargo fmt --check && cargo clippy --workspace --all-targets -- -D w
 npm --prefix web run lint && npm --prefix web run build
 ```
 
-Some solver tests read `data/processed/instance.small.json`; they are skipped
-or fail if that file is missing.
+Alguns testes do solver leem `data/processed/instance.small.json`; eles são
+pulados ou falham se esse arquivo estiver ausente.
 
 ---
 
-## Configuration
+## Configuração
 
-### Environment variables
+### Variáveis de ambiente
 
-| Variable | Tier | Default | Meaning |
+| Variável | Camada | Padrão | Significado |
 |---|---|---|---|
-| `VITE_API_BASE` | Web (build/dev time) | `/api` | Base URL of the solver API. With the default, the dev server proxies `/api` to `http://localhost:8080`. For a deployed site set it to the solver's public URL, e.g. `https://solver.example.org`. |
-| `RUST_LOG` | Solver | `info` | Log level/filter for the solver (`debug`, `warn`, `solver_api=debug`, ...). |
+| `VITE_API_BASE` | Web (em build/desenvolvimento) | `/api` | URL base da API do solver. Com o padrão, o servidor de desenvolvimento redireciona `/api` para `http://localhost:8080`. Em um site publicado, defina a URL pública do solver, por exemplo `https://solver.example.org`. |
+| `RUST_LOG` | Solver | `info` | Nível/filtro de log do solver (`debug`, `warn`, `solver_api=debug`, ...). |
 
-No API keys or secrets are required.
+Nenhuma chave de API ou segredo é necessário.
 
-Example for a production build of the web app:
+Exemplo de build de produção da aplicação web:
 
 ```bash
-VITE_API_BASE=https://solver.example.org npm --prefix web run build   # output in web/dist
+VITE_API_BASE=https://solver.example.org npm --prefix web run build   # saída em web/dist
 ```
 
-### Solver options (command-line flags)
+### Opções do solver (parâmetros de linha de comando)
 
-| Flag | Default | Meaning |
+| Parâmetro | Padrão | Significado |
 |---|---|---|
-| `--port` | `8080` | Port to listen on |
-| `--host` | `127.0.0.1` | Address to bind; use `0.0.0.0` to accept outside connections |
-| `--instances-dir` | `../data/processed` | Folder of `<name>.json` instances that requests can reference by name |
+| `--port` | `8080` | Porta de escuta |
+| `--host` | `127.0.0.1` | Endereço de escuta; use `0.0.0.0` para aceitar conexões externas |
+| `--instances-dir` | `../data/processed` | Pasta com instâncias `<nome>.json` que as requisições podem referenciar pelo nome |
 
-If you change the solver port, also change the proxy target in
-`web/vite.config.ts` or set `VITE_API_BASE`.
+Se você mudar a porta do solver, mude também o destino do proxy em
+`web/vite.config.ts` ou defina `VITE_API_BASE`.
 
-### Planning options (per request)
+### Opções de planejamento (por requisição)
 
-| Field | Meaning |
+| Campo | Significado |
 |---|---|
-| `preset` | `stable_low_move`, `balanced` (default) or `max_response` |
-| `p_max` | Largest total fleet to consider |
-| `fleet_pool` | Vehicles available per type; overrides the instance's `available_units` |
-| `busy_units` | Units already committed; they count against the fleet but give no coverage |
-| `sla` | Override the coverage, response-time and elbow targets |
-| `time_window` / `hour_of_day` | Select a time-of-day window, if the instance defines them |
+| `preset` | `stable_low_move`, `balanced` (padrão) ou `max_response` |
+| `p_max` | Maior frota total a considerar |
+| `fleet_pool` | Veículos disponíveis por tipo; substitui o `available_units` da instância |
+| `busy_units` | Unidades já empenhadas; contam na frota, mas não geram cobertura |
+| `sla` | Substitui as metas de cobertura, tempo de resposta e ponto de retornos decrescentes |
+| `time_window` / `hour_of_day` | Seleciona uma janela de horário, se a instância as definir |
 | `solver` | `algo` (`greedy`, `swap`, `ils`), `seed`, `budget_ms` |
 
-Fleet sizes used by the data pipeline are set in `etl/config.py`
-(`FLEET_COUNTS`, `FLEET_COUNTS_SMALL`). They are placeholder figures; replace
-them with the real roster.
+Os tamanhos de frota usados pelo pipeline de dados são definidos em
+`etl/config.py` (`FLEET_COUNTS`, `FLEET_COUNTS_SMALL`). São valores
+provisórios; substitua-os pelo efetivo real.
 
 ---
 
-## Using the solver directly
+## Usando o solver diretamente
 
 **HTTP**
 
@@ -314,121 +334,126 @@ curl -X POST http://127.0.0.1:8080/plan -H 'content-type: application/json' -d '
 }'
 ```
 
-**Command line**
+**Linha de comando**
 
 ```bash
 cd solver
 ./target/release/solver plan --instance ../data/processed/instance.small.json \
     --p-max 20 --algo ils --budget 200ms --seed 1
 ./target/release/solver rebalance --instance ../data/processed/instance.small.json \
-    --state fleet_state.json --preset balanced      # fleet_state.json is a file you provide
+    --state fleet_state.json --preset balanced      # fleet_state.json é um arquivo fornecido por você
 ```
 
-`--state` takes a rebalance request, an object with a `units` list, or a bare
-list of unit statuses; run `solver rebalance --help` for details.
+O `--state` aceita uma requisição de rebalanceamento, um objeto com uma lista
+`units` ou uma lista simples de estados das unidades; rode
+`solver rebalance --help` para ver os detalhes.
 
 ---
 
-## Codebase guide
+## Guia do código
 
 ```
-solver/                     Rust workspace
-  solver-core/              Pure library: no I/O, no globals, seeded randomness
-    src/model/              Types mirroring the JSON schemas (instance, plan, rebalance, presets)
-    src/problem.rs          Validates an instance and indexes it: demand per area,
-                            coverage of each area from each base point per vehicle type
-    src/eval/               Objective and incremental evaluation of a placement
-    src/solvers/            Greedy construction, swap local search, iterated local search
-    src/plan.rs             /plan: fleet resolution, sizing curve, recommendation, summary
-    src/rebalance.rs        /rebalance: relocations under anti-churn rules
-    src/error.rs            Error type with stable machine codes
-    tests/                  Contract, doctrine, determinism and brute-force checks
-  solver-api/               Binary `solver`
-    src/server.rs           HTTP routes, CORS, request limits, bounded blocking solves
-    src/store.rs            Loads and caches instance files by name
-    src/cli.rs              `serve`, `plan`, `rebalance` subcommands
-    src/error.rs            Maps solver errors to HTTP statuses
-etl/                        Python data pipeline
-  pipeline.py               Command-line entry: raw data -> instance JSON
-  build.py                  Assembles microzones, base points, travel times, small variants
-  config.py                 Severity weights, vehicle catalog, fleet counts, routing constants
-  schema.py                 Validates output against schemas/
-  sources/                  Loaders: ssp_sp, dadoscrimesp, osm, geosampa (stub), synthetic
-  hex_dataset.py            Crime dataset on the H3 resolution-8 grid of São Paulo
-  hex_travel.py             Road travel-time and distance matrices on that grid
-  isp_map.py                Builds the Rio crime-vs-police-activity map
-  oracle.py                 Exact-solution baseline (not implemented yet)
-web/                        React app
-  src/App.tsx               Page state: dataset, form, plan
-  src/components/           LeftPanel (inputs + results), MapView, CurveChart, ChatPanel
-  src/api.ts                Calls to the solver API
-  src/localSolver.ts        In-browser demo fallback, used only when the solver is unreachable
-  src/schemaCheck.ts        Checks an uploaded dataset before use
-  src/displayLabels.ts      User-facing labels and summaries
-  src/types.ts              TypeScript mirrors of the JSON contracts
-  public/examples/          Sample instances bundled with the site
-schemas/                    JSON Schemas: instance, plan and rebalance request/response
-specs/                      Detailed model, doctrine, sizing, redeployment and API specs
-tests-contract/             Schema tests, including the examples in specs/06
-data/raw/                   Source files (large raw exports are not committed)
-data/processed/             Built instances and derived datasets
-maps/                       Standalone Rio analysis map
-ARCHITECTURE.md             Formal model, system overview, design decisions, references
-AGENTS.md                   Conventions and commands for contributors and coding agents
+solver/                     Workspace Rust
+  solver-core/              Biblioteca pura: sem E/S, sem globais, aleatoriedade com semente
+    src/model/              Tipos que espelham os esquemas JSON (instância, plano, rebalanceamento, perfis)
+    src/problem.rs          Valida uma instância e a indexa: demanda por área,
+                            cobertura de cada área a partir de cada ponto-base por tipo de veículo
+    src/eval/               Função objetivo e avaliação incremental de um posicionamento
+    src/solvers/            Construção gulosa, busca local por trocas, busca local iterada
+    src/plan.rs             /plan: resolução da frota, curva de dimensionamento, recomendação, resumo
+    src/rebalance.rs        /rebalance: realocações sob regras contra movimentação excessiva
+    src/error.rs            Tipo de erro com códigos estáveis
+    tests/                  Testes de contrato, doutrina, determinismo e força bruta
+  solver-api/               Binário `solver`
+    src/server.rs           Rotas HTTP, CORS, limites de requisição, execuções limitadas em threads de trabalho
+    src/store.rs            Carrega e mantém em cache os arquivos de instância por nome
+    src/cli.rs              Subcomandos `serve`, `plan`, `rebalance`
+    src/error.rs            Converte erros do solver em status HTTP
+etl/                        Pipeline de dados em Python
+  pipeline.py               Entrada por linha de comando: dados brutos -> JSON de instância
+  build.py                  Monta microzonas, pontos-base, tempos de deslocamento e variantes reduzidas
+  config.py                 Pesos de gravidade, catálogo de veículos, tamanhos de frota, constantes de roteamento
+  schema.py                 Valida a saída contra schemas/
+  sources/                  Leitores: ssp_sp, dadoscrimesp, osm, geosampa (esboço), synthetic
+  hex_dataset.py            Conjunto de dados de crimes na grade H3 resolução 8 de São Paulo
+  hex_travel.py             Matrizes de tempo e distância por via nessa grade
+  isp_map.py                Gera o mapa de crime versus atividade policial do Rio
+  oracle.py                 Referência de solução exata (ainda não implementada)
+web/                        Aplicação React
+  src/App.tsx               Estado da página: conjunto de dados, formulário, plano
+  src/components/           LeftPanel (entradas + resultados), MapView, CurveChart, ChatPanel
+  src/api.ts                Chamadas à API do solver
+  src/localSolver.ts        Alternativa de demonstração no navegador, usada só quando o solver está inacessível
+  src/schemaCheck.ts        Verifica um conjunto de dados enviado antes do uso
+  src/displayLabels.ts      Rótulos e resumos exibidos ao usuário
+  src/types.ts              Espelhos em TypeScript dos contratos JSON
+  public/examples/          Instâncias de exemplo distribuídas com o site
+schemas/                    Esquemas JSON: instância, requisição/resposta de plano e de rebalanceamento
+specs/                      Especificações detalhadas de modelo, doutrina, dimensionamento, realocação e API
+tests-contract/             Testes dos esquemas, incluindo os exemplos de specs/06
+data/raw/                   Arquivos de origem (exportações brutas grandes não são versionadas)
+data/processed/             Instâncias geradas e conjuntos de dados derivados
+maps/                       Mapa independente da análise do Rio
+ARCHITECTURE.md             Modelo formal, visão geral do sistema, decisões de projeto, referências
+AGENTS.md                   Convenções e comandos para contribuidores e agentes de programação
 ```
 
-**How a plan request flows**
+**Como uma requisição de plano percorre o sistema**
 
-1. The web app sends `POST /api/plan` with the dataset (or its name), the
-   vehicles available per type and the chosen profile.
-2. `solver-api` parses the request, loads the instance, and runs the solve on
-   a worker thread.
-3. `solver-core` validates the instance, computes demand and coverage, places
-   the fleet, and builds the sizing curve.
-4. The response carries the assignments, per-district coverage, the curve and
-   a plain-language summary. The web app draws it on the map.
+1. A aplicação web envia `POST /api/plan` com o conjunto de dados (ou seu
+   nome), os veículos disponíveis por tipo e o perfil escolhido.
+2. O `solver-api` interpreta a requisição, carrega a instância e executa a
+   resolução em uma thread de trabalho.
+3. O `solver-core` valida a instância, calcula demanda e cobertura, posiciona
+   a frota e monta a curva de dimensionamento.
+4. A resposta traz as atribuições, a cobertura por distrito, a curva e um
+   resumo em linguagem simples. A aplicação web desenha tudo no mapa.
 
-**Instance format in brief** (`schemas/instance.v1.schema.json`)
+**Formato da instância em resumo** (`schemas/instance.v1.schema.json`)
 
-| Section | Content |
+| Seção | Conteúdo |
 |---|---|
-| `unit_catalog` | Vehicle types: reach, speed class, allowed zones, pairing rule, `available_units` |
-| `regions` | Districts with their minimum coverage and capacity |
-| `microzones` | H3 areas with weighted crime, population, circulation and zone tier |
-| `base_points` | Candidate positions with allowed vehicle types and capacity |
-| `travel_pb_to_cell`, `travel_pb_to_pb` | Travel minutes by car and motorcycle |
-| `time_windows` (optional) | Shifts with their own demand and travel multipliers |
+| `unit_catalog` | Tipos de veículo: alcance, classe de velocidade, zonas permitidas, regra de pareamento, `available_units` |
+| `regions` | Distritos com cobertura mínima e capacidade |
+| `microzones` | Áreas H3 com crime ponderado, população, circulação e nível de zona |
+| `base_points` | Posições candidatas com tipos de veículo permitidos e capacidade |
+| `travel_pb_to_cell`, `travel_pb_to_pb` | Minutos de deslocamento de carro e de moto |
+| `time_windows` (opcional) | Turnos com demanda e multiplicadores de deslocamento próprios |
 
 ---
 
-## Limitations
+## Limitações
 
-- **Travel times are estimates.** The shipped instances use straight-line
-  distance with a detour factor and a fixed speed, not road routes or traffic.
-- **Fleet sizes are assumed.** The per-type counts in the instances are
-  placeholder figures.
-- **Base points are a regular grid**, not real stations or street-snapped
-  positions (the optional OSM path does that but is not what was shipped).
-- **Vulnerability data is missing.** The social-vulnerability layer is not
-  wired in, so that factor contributes nothing to demand.
-- **Circulation is a proxy** derived from the kinds of places where incidents
-  were recorded.
-- **Night data is partial.** Only about 20% of reports carry a time period.
-- **Optimality is not benchmarked.** The solver matches exhaustive search on
-  tiny instances, but the exact-solution baseline (`etl/oracle.py`) is not
-  implemented, so there is no measured gap on real instances.
-- **Time windows are tested on hand-built instances only.** No shipped
-  dataset defines them yet.
-- **Map lines are not routes.** They link a vehicle to the areas it serves.
-- **Recorded crime is not actual crime.** Reporting rates and existing police
-  presence shape the data.
+- **Os tempos de deslocamento são estimativas.** As instâncias distribuídas
+  usam distância em linha reta com um fator de desvio e velocidade fixa, não
+  rotas por via nem trânsito.
+- **Os tamanhos de frota são supostos.** As quantidades por tipo nas
+  instâncias são valores provisórios.
+- **Os pontos-base formam uma grade regular**, não bases reais nem posições
+  ajustadas às vias (o caminho opcional via OSM faz isso, mas não foi o
+  distribuído).
+- **Faltam dados de vulnerabilidade.** A camada de vulnerabilidade social não
+  está integrada, então esse fator não contribui para a demanda.
+- **A circulação é uma aproximação** derivada dos tipos de local em que as
+  ocorrências foram registradas.
+- **Os dados noturnos são parciais.** Só cerca de 20% dos boletins trazem o
+  período do dia.
+- **A otimalidade não foi medida.** O solver iguala a busca exaustiva em
+  instâncias minúsculas, mas a referência de solução exata (`etl/oracle.py`)
+  não está implementada, então não há diferença medida em instâncias reais.
+- **As janelas de horário foram testadas só em instâncias montadas à mão.**
+  Nenhum conjunto de dados distribuído as define ainda.
+- **As linhas do mapa não são rotas.** Elas ligam um veículo às áreas que ele
+  atende.
+- **Crime registrado não é crime real.** As taxas de registro e a presença
+  policial existente moldam os dados.
 
-## Troubleshooting
+## Solução de problemas
 
-| Symptom | Fix |
+| Sintoma | Solução |
 |---|---|
-| Web app shows demo mode | Start the solver on port 8080, then restart `npm run dev`. |
-| `instance_not_found` | The name must match a file in `--instances-dir`, without path separators. |
-| Port already in use | Pass another `--port` to the solver, or `npm run dev -- --port 5174`. |
-| Blank map | The basemap needs internet access to `tiles.openfreemap.org`. |
-| `cargo` rejects edition 2024 | Update Rust: `rustup update stable`. |
+| A aplicação web mostra modo de demonstração | Inicie o solver na porta 8080 e reinicie o `npm run dev`. |
+| `instance_not_found` | O nome precisa corresponder a um arquivo em `--instances-dir`, sem separadores de caminho. |
+| Porta já em uso | Passe outro `--port` ao solver, ou use `npm run dev -- --port 5174`. |
+| Mapa em branco | O mapa-base precisa de acesso à internet para `tiles.openfreemap.org`. |
+| O `cargo` rejeita a edição 2024 | Atualize o Rust: `rustup update stable`. |
