@@ -1,0 +1,108 @@
+{
+  "linhas_brutas": 814900,
+  "pares_bo_natureza": 814897,
+  "bos_distintos": 805165,
+  "bos_capital_circunscricao": 328696,
+  "bos_capital_sem_coordenada": 42963,
+  "bos_capital_sem_coordenada_por_natureza": {
+    "FURTO - OUTROS": 18266,
+    "LESÃO CORPORAL DOLOSA": 14421,
+    "ROUBO - OUTROS": 3620,
+    "FURTO DE VEÍCULO": 2233,
+    "ESTUPRO DE VULNERÁVEL": 1838,
+    "ESTUPRO": 598,
+    "TRÁFICO DE ENTORPECENTES": 582,
+    "APREENSÃO DE ENTORPECENTES": 258,
+    "ROUBO DE VEÍCULO": 237,
+    "LESÃO CORPORAL CULPOSA POR ACIDENTE DE TRÂNSITO": 211
+  },
+  "bos_capital_coord_fora_da_malha": 1870,
+  "bos_na_malha": 285539,
+  "naturezas_sem_peso": [],
+  "bos_por_faixa": {
+    "noite": 88573,
+    "tarde": 82561,
+    "manha": 66338,
+    "madrugada": 46271,
+    "incerta": 1796
+  },
+  "pop_censo2022_ibge": 11451999,
+  "setores_sem_populacao": 0,
+  "pop_censo2022_na_malha": 11290585,
+  "pop_alvo": 11911337,
+  "celulas_bloqueadas": 475,
+  "populacao_por_zona": {
+    "Centro": 446751.0,
+    "Leste": 4088429.0,
+    "Norte": 2326753.0,
+    "Oeste": 1147731.0,
+    "Sul": 3856976.0
+  },
+  "celulas": 2054,
+  "celulas_sem_ocorrencia": 521,
+  "celulas_perigosas": 206,
+  "parametros": {
+    "h3_res": 8,
+    "suavizacao_alpha": 0.5,
+    "perigosa_percentil": 90.0,
+    "faixas": {
+      "madrugada": [
+        0,
+        6
+      ],
+      "manha": [
+        6,
+        12
+      ],
+      "tarde": [
+        12,
+        18
+      ],
+      "noite": [
+        18,
+        24
+      ]
+    },
+    "populacao_alvo": 11911337,
+    "bloqueio_frac": 0.5,
+    "bloqueio_isenta_pop_min": 1000,
+    "wz_pesos": {
+      "populacao": 0.5,
+      "crime": 0.5
+    },
+    "modelo": {
+      "frota_viaturas": 3200,
+      "T_min_s": 5,
+      "T_max_min": 20,
+      "consumo_km_l": 10.0,
+      "preco_litro_brl": 6.34,
+      "custo_brl_km": 0.634
+    },
+    "pesos_severidade": {
+      "LATROCÍNIO": 10.0,
+      "HOMICÍDIO DOLOSO": 9.0,
+      "LESÃO CORPORAL SEGUIDA DE MORTE": 7.0,
+      "ESTUPRO": 7.0,
+      "ESTUPRO DE VULNERÁVEL": 7.0,
+      "EXTORSÃO MEDIANTE SEQUESTRO": 7.0,
+      "TENTATIVA DE HOMICÍDIO": 6.0,
+      "ROUBO - OUTROS": 5.0,
+      "ROUBO DE VEÍCULO": 5.0,
+      "ROUBO DE CARGA": 4.0,
+      "PORTE DE ARMA": 3.5,
+      "LESÃO CORPORAL DOLOSA": 3.0,
+      "TRÁFICO DE ENTORPECENTES": 3.0,
+      "PORTE DE ENTORPECENTES": 1.5,
+      "APREENSÃO DE ENTORPECENTES": 1.5,
+      "FURTO - OUTROS": 1.0,
+      "FURTO DE VEÍCULO": 1.0,
+      "FURTO DE CARGA": 1.0,
+      "HOMICÍDIO CULPOSO POR ACIDENTE DE TRÂNSITO": 0.5,
+      "HOMICÍDIO CULPOSO OUTROS": 0.5,
+      "LESÃO CORPORAL CULPOSA POR ACIDENTE DE TRÂNSITO": 0.5,
+      "LESÃO CORPORAL CULPOSA - OUTRAS": 0.5,
+      "HOMICÍDIO DOLOSO POR ACIDENTE DE TRÂNSITO": 0.5
+    },
+    "peso_padrao": 1.0
+  }
+}
