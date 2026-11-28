@@ -1,0 +1,180 @@
+JAN-JUN_2026 555404
+JUL-DEZ_2026 259496
+total: 814900
+### DESC_PERIODO
+DESC_PERIODO
+NaN                483873
+A tarde             84273
+A noite             80448
+Pela manhã          73143
+De madrugada        67882
+Em hora incerta     25281
+### DESCR_TIPOLOCAL
+DESCR_TIPOLOCAL
+Via Pública                     580319
+Residência                      102922
+Outros                           19047
+Terminal/Estação                 16879
+Comércio e Serviços              15547
+Condomínio Residencial            9659
+Estabelecimento de Ensino         7945
+Unidade Rural                     6684
+Restaurante e Afins               6004
+Area não Ocupada                  5208
+Estacionamento/Garagem            5121
+Saúde                             4871
+Rodovia/Estrada                   4182
+Lazer e Recreação                 4167
+Centro Comercial/Empresarial      4079
+Condomínio Comercial              3100
+Shopping Center                   2913
+Estabelecimento Prisional         2796
+Estabelecimento Bancário          2257
+Internet                          1677
+Entidade Assistencial             1470
+Favela                            1432
+Hospedagem                        1271
+Repartição Pública                1228
+Templo e Afins                    1191
+Escritório                         937
+Serviços e Bens Públicos           863
+Local Clandestino/Ilegal           680
+Estabelecimento Industrial         432
+Hospital                             9
+Ferroviário                          4
+Área Comum                           2
+Delegacia                            2
+NaN                                  1
+Residencia                           1
+### NATUREZA_APURADA
+NATUREZA_APURADA
+FURTO - OUTROS                                     378004
+LESÃO CORPORAL DOLOSA                              131051
+ROUBO - OUTROS                                     101145
+FURTO DE VEÍCULO                                    60608
+LESÃO CORPORAL CULPOSA POR ACIDENTE DE TRÂNSITO     52056
+TRÁFICO DE ENTORPECENTES                            36470
+ROUBO DE VEÍCULO                                    12706
+PORTE DE ENTORPECENTES                              10421
+ESTUPRO DE VULNERÁVEL                                8893
+APREENSÃO DE ENTORPECENTES                           4689
+PORTE DE ARMA                                        4118
+HOMICÍDIO CULPOSO POR ACIDENTE DE TRÂNSITO           2826
+TENTATIVA DE HOMICÍDIO                               2803
+ESTUPRO                                              2605
+LESÃO CORPORAL CULPOSA - OUTRAS                      2403
+ROUBO DE CARGA                                       1798
+HOMICÍDIO DOLOSO                                     1655
+FURTO DE CARGA                                        323
+HOMICÍDIO CULPOSO OUTROS                               86
+EXTORSÃO MEDIANTE SEQUESTRO                            74
+LESÃO CORPORAL SEGUIDA DE MORTE                        73
+LATROCÍNIO                                             67
+HOMICÍDIO DOLOSO POR ACIDENTE DE TRÂNSITO              26
+### NOME_MUNICIPIO_CIRCUNSCRICAO
+NOME_MUNICIPIO_CIRCUNSCRICAO
+S.PAULO                331011
+GUARULHOS               21850
+CAMPINAS                21557
+S.ANDRE                 15149
+OSASCO                  13520
+S.BERNARDO DO CAMPO     12769
+RIBEIRAO PRETO          11549
+SOROCABA                11360
+S.JOSE DO RIO PRETO      9886
+PRAIA GRANDE             9356
+S.JOSE DOS CAMPOS        7790
+SANTOS                   7398
+BAURU                    7282
+DIADEMA                  6334
+MOGI DAS CRUZES          6282
+CARAPICUIBA              6201
+FRANCA                   5806
+S.VICENTE                5797
+JUNDIAI                  5791
+MAUA                     5539
+PIRACICABA               5374
+BARUERI                  5230
+ITAQUAQUECETUBA          5216
+GUARUJA                  4974
+SUZANO                   4722
+LIMEIRA                  4325
+TABOAO DA SERRA          4301
+COTIA                    4262
+TAUBATE                  4162
+EMBU DAS ARTES           4135
+ARARAQUARA               4035
+MARILIA                  3721
+AMERICANA                3702
+SUMARE                   3653
+PRESIDENTE PRUDENTE      3545
+S.CARLOS                 3498
+ARACATUBA                3477
+ITAPEVI                  3372
+HORTOLANDIA              3344
+ITANHAEM                 3016
+### delegacias circ: 1045
+### BTL: BTL
+7ºBPM/M     23477
+23ºBPM/M    21740
+11ºBPM/M    21639
+4ºBPM/M     18396
+8ºBPM/M     17193
+16ºBPM/M    16968
+12ºBPM/M    15558
+10ºBPM/M    15149
+1ºBPM/M     14940
+6ºBPM/M     14759
+13ºBPM/M    14756
+14ºBPM/M    13520
+15ºBPM/I    12547
+5ºBPM/M     12540
+31ºBPM/M    12206
+27ºBPM/M    12088
+20ºBPM/M    11676
+15ºBPM/M    11462
+3ºBPM/M     11349
+47ºBPM/I    11008
+lat/lon valid frac: 0.75361884893852
+Traceback (most recent call last):
+  File "<stdin>", line 22, in <module>
+  File "/home/jvictor/projects/hackathon/hackaton-thing/.venv/lib64/python3.14/site-packages/pandas/core/frame.py", line 3002, in to_parquet
+    return to_parquet(
+        self,
+    ...<7 lines>...
+        **kwargs,
+    )
+  File "/home/jvictor/projects/hackathon/hackaton-thing/.venv/lib64/python3.14/site-packages/pandas/io/parquet.py", line 555, in to_parquet
+    impl.write(
+    ~~~~~~~~~~^
+        df,
+        ^^^
+    ...<6 lines>...
+        **kwargs,
+        ^^^^^^^^^
+    )
+    ^
+  File "/home/jvictor/projects/hackathon/hackaton-thing/.venv/lib64/python3.14/site-packages/pandas/io/parquet.py", line 237, in write
+    table = self.api.Table.from_pandas(df, **from_pandas_kwargs)
+  File "pyarrow/table.pxi", line 4777, in pyarrow.lib.Table.from_pandas
+  File "/home/jvictor/projects/hackathon/hackaton-thing/.venv/lib64/python3.14/site-packages/pyarrow/pandas_compat.py", line 671, in dataframe_to_arrays
+    arrays[i] = maybe_fut.result()
+                ~~~~~~~~~~~~~~~~^^
+  File "/usr/lib64/python3.14/concurrent/futures/_base.py", line 447, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib64/python3.14/concurrent/futures/_base.py", line 396, in __get_result
+    raise self._exception
+  File "/usr/lib64/python3.14/concurrent/futures/thread.py", line 86, in run
+    result = ctx.run(self.task)
+  File "/usr/lib64/python3.14/concurrent/futures/thread.py", line 73, in run
+    return fn(*args, **kwargs)
+  File "/home/jvictor/projects/hackathon/hackaton-thing/.venv/lib64/python3.14/site-packages/pyarrow/pandas_compat.py", line 643, in convert_column
+    raise e
+  File "/home/jvictor/projects/hackathon/hackaton-thing/.venv/lib64/python3.14/site-packages/pyarrow/pandas_compat.py", line 637, in convert_column
+    result = pa.array(col, type=type_, from_pandas=True, safe=safe)
+  File "pyarrow/array.pxi", line 414, in pyarrow.lib.array
+  File "pyarrow/array.pxi", line 97, in pyarrow.lib._ndarray_to_array
+    check_status(NdarrayToArrow(pool, values, mask, from_pandas,
+  File "pyarrow/error.pxi", line 92, in pyarrow.lib.check_status
+pyarrow.lib.ArrowTypeError: ("object of type <class 'str'> cannot be converted to int", 'Conversion failed for column HORA_OCORRENCIA_BO with type object')
