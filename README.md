@@ -6,6 +6,11 @@ Na capital do Rio de Janeiro, a correlação entre onde o crime é registrado e
 onde a atividade policial é registrada é de apenas 0,44. O YAMA existe para
 fechar essa distância.
 
+![Aplicação web do YAMA com um plano de 200 viaturas sobre o mapa de São Paulo](docs/yama-app.png)
+
+*Plano para 200 viaturas em São Paulo: 85,7% de cobertura de risco modelada e
+2,3 minutos de tempo médio de resposta modelado.*
+
 O **YAMA** é um sistema de apoio à decisão que indica a um comando de polícia
 *onde posicionar suas viaturas* para que as áreas com maior risco de crime
 sejam alcançadas mais rápido. Ele lê dados históricos de criminalidade, monta
