@@ -55,10 +55,14 @@ export default function App() {
       } else {
         const res = await fetch(`/examples/${sel}`);
         if (!res.ok) throw new Error(`${res.status}`);
-        loadInstance((await res.json()) as Instance, sel, sel);
+        loadInstance(
+          (await res.json()) as Instance,
+          sel.includes("night") ? "São Paulo · amostra noturna" : "São Paulo · amostra dia todo",
+          sel,
+        );
       }
     } catch (e) {
-      setRunError(`failed to load instance: ${(e as Error).message}`);
+      setRunError(`Falha ao carregar a instância: ${(e as Error).message}`);
     }
   }, [loadInstance]);
 
@@ -68,12 +72,12 @@ export default function App() {
       const raw = JSON.parse(await file.text()) as unknown;
       const check = checkInstance(raw);
       if (!check.ok) {
-        setRunError(`invalid instance — ${check.errors[0]}${check.errors.length > 1 ? ` (+${check.errors.length - 1} more; ask the assistant)` : ""}`);
+        setRunError(`Instância inválida — ${check.errors[0]}${check.errors.length > 1 ? ` (+${check.errors.length - 1} erros; consulte o assistente)` : ""}`);
         return;
       }
       loadInstance(raw as Instance, file.name, file.name);
     } catch (e) {
-      setRunError(`cannot parse ${file.name}: ${(e as Error).message}`);
+      setRunError(`Não foi possível interpretar ${file.name}: ${(e as Error).message}`);
     }
   }, [loadInstance]);
 
@@ -95,7 +99,7 @@ export default function App() {
         setPlan(p);
         setBackendUp(false);
       } catch {
-        setRunError(`solve failed: ${(e as Error).message}`);
+        setRunError(`Falha ao executar o planejamento: ${(e as Error).message}`);
       }
     } finally {
       setRunning(false);
@@ -114,11 +118,11 @@ export default function App() {
       />
       <main className="center">
         <MapView instance={instance} plan={plan} showRoutes={showRoutes} showCells={showCells} maxRoutes={maxRoutes} />
-        <div className="map-guide"><b>{instance ? "Your patrol planning map" : "Start with a sample on the left"}</b><p>{plan ? "Bright mint dots show higher modeled coverage; dim dots show gaps. Larger colored markers are assigned teams. Click any dot for details." : "Choose a dataset, set your available units, then create a plan. Small dots are areas to protect; gray markers are possible patrol locations."}</p><span>Teams: green = standard · cyan = motorcycle · purple = tactical</span></div>
+        <div className="map-guide"><b>{instance ? "Mapa de planejamento de patrulhamento" : "Comece com uma amostra à esquerda"}</b><p>{plan ? "Pontos verde-menta mais claros indicam maior cobertura modelada; os mais escuros mostram lacunas. Marcadores coloridos maiores representam as equipes alocadas. Clique em um ponto para ver os detalhes." : "Escolha um conjunto de dados, defina as unidades disponíveis e crie um plano. Os pontos pequenos são áreas a proteger; os marcadores cinza indicam possíveis locais de patrulhamento."}</p><span>Equipes: verde = viatura padrão · ciano = moto · roxo = tática</span></div>
         <div className="map-overlay">
-          <label><input type="checkbox" checked={showRoutes} onChange={(e) => setShowRoutes(e.target.checked)} /> Show response links</label>
-          <p className="help">Lines connect teams to areas they can serve. They are not road routes or relocation directions.</p>
-          {plan && <p className="help"><b>Do more teams help?</b> The curve shows coverage as units are added. Where it flattens, extra teams add less coverage. The dashed marker shows the suggested fleet.</p>}
+          <label><input type="checkbox" checked={showRoutes} onChange={(e) => setShowRoutes(e.target.checked)} /> Mostrar conexões de atendimento</label>
+          <p className="help">As linhas conectam equipes às áreas que podem atender. Não representam rotas viárias nem direções de deslocamento.</p>
+          {plan && <p className="help"><b>Mais equipes ajudam?</b> A curva mostra a cobertura conforme as unidades são adicionadas. Nos trechos mais planos, equipes extras aumentam menos a cobertura. A linha tracejada indica a frota sugerida.</p>}
           {plan && (
             <CurveChart curve={plan.sizing_curve} recommended={plan.recommended_p} elbow={plan.elbow_p} />
           )}

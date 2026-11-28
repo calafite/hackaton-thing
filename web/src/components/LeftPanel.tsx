@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import type { Instance, PlanRequest, PlanResponse, UnitSpec } from "../types";
 import { checkInstance } from "../schemaCheck";
+import { planSummary, unitTypeLabel } from "../displayLabels";
 
 export interface SolverForm {
   preset: string;
@@ -42,9 +43,6 @@ interface Props {
 }
 
 const EXAMPLES = ["instance.small.json", "instance.night.small.json"];
-
-const FLEET_LABEL: Record<string, string> = { StandardPatrol: "Standard patrol cars", MotoPatrol: "Motorcycle patrols", TacticalUnit: "Tactical teams" };
-const TYPE_LABEL: Record<string, string> = { StandardPatrol: "standard", MotoPatrol: "motorcycle", TacticalUnit: "tactical" };
 
 // Vehicles of each type the user says exist for this shift (catalog types only).
 export function fleetPool(form: SolverForm, inst: Instance): Record<string, number> {
@@ -95,30 +93,30 @@ export function LeftPanel(p: Props) {
   return (
     <aside className="panel left">
       <h1 className="app-title">Yama</h1>
-      <p className="subtitle">Plan patrols. Understand the trade-offs.</p>
+      <p className="subtitle">Planeje patrulhas. Entenda as escolhas e seus impactos.</p>
 
       <section>
-        <h2>1. Choose your city data</h2><p className="help">Start with a São Paulo sample, or upload a prepared JSON dataset. A dataset contains areas to protect, possible patrol locations, and travel times.</p>
+        <h2>1. Escolha os dados da cidade</h2><p className="help">Comece com uma amostra de São Paulo ou envie um conjunto de dados JSON preparado. O conjunto contém áreas a proteger, possíveis locais de patrulhamento e tempos de deslocamento.</p>
         <div className="row">
           <select value={p.instanceSource} onChange={(e) => p.onPickExample(e.target.value)}>
-            <option value="">Choose a sample to get started</option>
-            {EXAMPLES.map((n) => <option key={n} value={n}>{n.includes("night") ? "São Paulo · night sample" : "São Paulo · all-day sample"}</option>)}
-            {p.backendRefs.map((r) => <option key={r} value={`ref:${r}`}>backend: {r}</option>)}
+            <option value="">Escolha uma amostra para começar</option>
+            {EXAMPLES.map((n) => <option key={n} value={n}>{n.includes("night") ? "São Paulo · amostra noturna" : "São Paulo · amostra dia todo"}</option>)}
+            {p.backendRefs.map((r) => <option key={r} value={`ref:${r}`}>servidor: {r}</option>)}
           </select>
         </div>
         <label className="file-drop">
           <input type="file" accept=".json,application/json" style={{ display: "none" }}
             onChange={(e) => e.target.files?.[0] && p.onUpload(e.target.files[0])} />
-          <span>Upload your own dataset (.json)</span>
+          <span>Envie seu próprio conjunto de dados (.json)</span>
         </label>
         {p.instance && (
           <div className={`inst-card ${instCheck && !instCheck.ok ? "bad" : ""}`}>
             <b>{p.instanceName}</b>
-            <div className="kv"><span>Small areas to protect</span><span>{p.instance.microzones.length.toLocaleString()}</span></div>
-            {p.instance.unit_catalog.some((u) => u.available_units != null) && <div className="kv"><span>Vehicles available</span><span>{p.instance.unit_catalog.map((u) => `${u.available_units ?? 0} ${TYPE_LABEL[u.unit_type] ?? u.unit_type}`).join(" · ")}</span></div>}
-            <div className="kv"><span>Possible patrol locations</span><span>{p.instance.base_points.length.toLocaleString()}</span></div>
-            <div className="kv"><span>Districts</span><span>{p.instance.regions.length}</span></div>
-            <div className="kv"><span>Travel-time connections</span><span>{p.instance.travel_pb_to_cell.length.toLocaleString()}</span></div>
+            <div className="kv"><span>Pequenas áreas a proteger</span><span>{p.instance.microzones.length.toLocaleString("pt-BR")}</span></div>
+            {p.instance.unit_catalog.some((u) => u.available_units != null) && <div className="kv"><span>Veículos disponíveis</span><span>{p.instance.unit_catalog.map((u) => `${(u.available_units ?? 0).toLocaleString("pt-BR")} ${unitTypeLabel(u.unit_type)}`).join(" · ")}</span></div>}
+            <div className="kv"><span>Possíveis locais de patrulhamento</span><span>{p.instance.base_points.length.toLocaleString("pt-BR")}</span></div>
+            <div className="kv"><span>Setores</span><span>{p.instance.regions.length.toLocaleString("pt-BR")}</span></div>
+            <div className="kv"><span>Conexões de tempo de deslocamento</span><span>{p.instance.travel_pb_to_cell.length.toLocaleString("pt-BR")}</span></div>
             {instCheck && !instCheck.ok && <div className="err">{instCheck.errors[0]}</div>}
             {instCheck?.warnings.slice(0, 2).map((w) => <div key={w} className="warn">⚠ {w}</div>)}
           </div>
@@ -126,78 +124,78 @@ export function LeftPanel(p: Props) {
       </section>
 
       <section>
-        <h2>2. Set your priorities</h2>
+        <h2>2. Defina suas prioridades</h2>
         <div className="kv-status">
           <span className={`dot ${p.backendUp === null ? "" : p.backendUp ? "ok" : "bad"}`} />
-          {p.backendUp === null ? "Checking planning service…" : p.backendUp ? "Rust planning service connected" : "Demo mode · Rust service unavailable"}
+          {p.backendUp === null ? "Verificando o serviço de planejamento…" : p.backendUp ? "Serviço de planejamento Rust conectado" : "Modo de demonstração · serviço Rust indisponível"}
         </div>
-        <div className="row"><label>Planning profile</label>
+        <div className="row"><label>Perfil de planejamento</label>
           <select value={form.preset} onChange={(e) => setForm({ ...form, preset: e.target.value })}>
-            <option value="stable_low_move">Steady coverage</option>
-            <option value="balanced">Balanced</option>
-            <option value="max_response">Faster response</option>
+            <option value="stable_low_move">Cobertura estável</option>
+            <option value="balanced">Equilibrado</option>
+            <option value="max_response">Resposta mais rápida</option>
           </select>
         </div>
-        <p className="help">{form.preset === "balanced" ? "Balanced aims for 85% risk coverage and a 5-minute average response, while checking district minimums." : form.preset === "max_response" ? "Faster response raises the target to 90% coverage and a 4.2-minute average response." : "Steady coverage uses an 80% coverage target and a 6-minute average response."} Targets are goals, not guarantees.</p>
-        <h3>Vehicles available for this shift</h3>
+        <p className="help">{form.preset === "balanced" ? "O perfil equilibrado busca 85% de cobertura de risco e tempo médio de resposta de 5 minutos, respeitando os mínimos de cada setor." : form.preset === "max_response" ? "A resposta mais rápida eleva a meta para 90% de cobertura e tempo médio de resposta de 4,2 minutos." : "A cobertura estável usa uma meta de 80% de cobertura e tempo médio de resposta de 6 minutos."} As metas são objetivos, não garantias.</p>
+        <h3>Veículos disponíveis para este turno</h3>
         {p.instance ? p.instance.unit_catalog.map((u) => (
           <div className="row" key={u.unit_type}>
-            <label>{FLEET_LABEL[u.unit_type] ?? u.unit_type}</label>
+            <label>{unitTypeLabel(u.unit_type)}</label>
             <input type="number" min={0} max={999} value={form.pool[u.unit_type] ?? 0}
               onChange={(e) => setForm({ ...form, pool: { ...form.pool, [u.unit_type]: Math.max(0, Math.floor(+e.target.value || 0)) } })} />
           </div>
-        )) : <p className="help">Choose a dataset first to set how many vehicles of each type you have.</p>}
-        {p.instance && <div className="kv"><span>Total vehicles</span><b>{fleetTotal(form, p.instance)}</b></div>}
-        <p className="help">Set the maximum of each vehicle type you really have. They start from what the dataset declares. The planner never uses more of a type than its limit, and uses all of them while they still add coverage. Tactical teams enter high-risk areas only in pairs, so an odd one may stay unplaced.</p><details><summary>Advanced settings</summary><div className="row"><label>Repeatability seed</label>
+        )) : <p className="help">Escolha um conjunto de dados primeiro para definir quantos veículos de cada tipo estão disponíveis.</p>}
+        {p.instance && <div className="kv"><span>Total de veículos</span><b>{fleetTotal(form, p.instance).toLocaleString("pt-BR")}</b></div>}
+        <p className="help">Defina o limite de cada tipo de veículo para refletir a frota realmente disponível. Os valores iniciais usam as quantidades declaradas no conjunto de dados; se nenhuma quantidade estiver declarada, cada tipo começa em 10. O planejador nunca usa mais unidades de um tipo do que o limite informado e usa todas enquanto ainda aumentarem a cobertura. Em áreas de alto risco, equipes táticas só são alocadas em pares; portanto, uma quantidade ímpar pode deixar uma unidade sem alocação.</p><details><summary>Configurações avançadas</summary><div className="row"><label>Semente de reprodutibilidade</label>
           <input type="number" value={form.seed} onChange={(e) => setForm({ ...form, seed: +e.target.value || 0 })} /></div>
-        <div className="row"><label>Search time (milliseconds)</label>
+        <div className="row"><label>Tempo de busca (milissegundos)</label>
           <input type="number" min={1} value={form.budgetMs}
             onChange={(e) => setForm({ ...form, budgetMs: Math.max(1, +e.target.value || 1) })} /></div>
 
         <details>
-          <summary>Service targets</summary>
-          <div className="row"><label>Target risk coverage (%)</label>
-            <input placeholder="preset default" value={form.slaCov} onChange={(e) => setForm({ ...form, slaCov: e.target.value })} /></div>
-          <div className="row"><label>Target average response (min)</label>
-            <input placeholder="preset default" value={form.slaResp} onChange={(e) => setForm({ ...form, slaResp: e.target.value })} /></div>
-          <div className="row"><label>Minimum extra coverage per unit (%)</label>
-            <input placeholder="preset default" value={form.slaElbow} onChange={(e) => setForm({ ...form, slaElbow: e.target.value })} /></div>
+          <summary>Metas de atendimento</summary>
+          <div className="row"><label>Meta de cobertura de risco (%)</label>
+            <input placeholder="padrão do perfil" value={form.slaCov} onChange={(e) => setForm({ ...form, slaCov: e.target.value })} /></div>
+          <div className="row"><label>Meta de tempo médio de resposta (min)</label>
+            <input placeholder="padrão do perfil" value={form.slaResp} onChange={(e) => setForm({ ...form, slaResp: e.target.value })} /></div>
+          <div className="row"><label>Cobertura adicional mínima por unidade (%)</label>
+            <input placeholder="padrão do perfil" value={form.slaElbow} onChange={(e) => setForm({ ...form, slaElbow: e.target.value })} /></div>
         </details>
 
         <div className="row">
           <label><input type="checkbox" checked={form.useLocal}
-            onChange={(e) => setForm({ ...form, useLocal: e.target.checked })} /> Use browser demo instead of Rust service</label>
+            onChange={(e) => setForm({ ...form, useLocal: e.target.checked })} /> Usar demonstração no navegador em vez do serviço Rust</label>
         </div>
 
         </details>
         <button className="run" disabled={!p.instance || p.running || fleetTotal(form, p.instance) === 0} onClick={p.onRun}>
-          {p.running ? "Preparing your plan…" : "Create patrol plan"}
+          {p.running ? "Preparando seu plano…" : "Criar plano de patrulhamento"}
         </button>
         {p.runError && <div className="err">{p.runError}</div>}
       </section>
 
       {p.plan && (
         <section className="results">
-          <h2>3. What your plan means</h2>
-          {p.plan.meta.algo.includes("local") && <p className="demo-notice">Browser demo result — useful for exploring the interface, not an operational recommendation from the Rust solver.</p>}
-          <div className="result-hero"><strong>{p.plan.recommended_p}</strong><span>{p.plan.recommendation_basis === "full_fleet_deployed" ? "units deployed — the whole available fleet" : p.plan.recommendation_basis === "coverage_saturated" ? "units deployed — more would not add coverage" : "units suggested for this shift"}</span></div>
+          <h2>3. O que seu plano significa</h2>
+          {p.plan.meta.algo.includes("local") && <p className="demo-notice">Resultado da demonstração no navegador — útil para explorar a interface, mas não é uma recomendação operacional do solucionador Rust.</p>}
+          <div className="result-hero"><strong>{p.plan.recommended_p}</strong><span>{p.plan.recommendation_basis === "full_fleet_deployed" ? "unidades alocadas — toda a frota disponível" : p.plan.recommendation_basis === "coverage_saturated" ? "unidades alocadas — mais unidades não aumentariam a cobertura" : "unidades sugeridas para este turno"}</span></div>
           <p className="help">{p.plan.recommendation_basis === "full_fleet_deployed"
-            ? `Every available vehicle is placed, because each one still covers demand that would otherwise be left open. ${rec?.sla_met ? "All service targets are met." : "Even so, not every service target is met."} Returns start to diminish at ${p.plan.elbow_p} units.`
+            ? `Todos os veículos disponíveis foram alocados, porque cada um ainda cobre demanda que ficaria descoberta. ${rec?.sla_met ? "Todas as metas de serviço são atendidas." : "Mesmo assim, nem todas as metas de serviço são atendidas."} Os ganhos começam a diminuir a partir de ${p.plan.elbow_p} unidades.`
             : p.plan.recommendation_basis === "coverage_saturated"
-            ? "Some vehicles are left unplaced: no remaining location would add coverage, or the per-site and per-district limits and pairing rules block them."
+            ? "Alguns veículos não foram alocados: nenhum local restante aumentaria a cobertura, ou os limites por local e por setor e as regras de pareamento os impedem."
             : p.plan.recommendation_basis === "sla_target_met"
-            ? "This is the smallest fleet in the tested plans that meets the coverage, response-time and district targets."
-            : "The planner suggests stopping here because adding more units gives smaller coverage gains. This plan does not meet every service target; it is not proof of an optimal allocation."}</p>
-          <div className="metric-card"><b>{rec?.pct_risk_covered.toFixed(1)}% modeled risk coverage</b><p>How much of the dataset’s weighted demand is covered by the response model. This is not the share of land covered or a prediction of crimes prevented.</p></div>
-          <div className="metric-card"><b>{rec?.mean_response_time_min.toFixed(1)} min average modeled response</b><p>A demand-weighted estimate, not a guaranteed arrival time. Unreached areas receive a penalty in this average.</p></div>
-          <div className="metric-card"><b>{cost?.toFixed(1)} relative cost points</b><p>Sum of the assigned unit costs in your dataset. These are comparison points, not reais or a monetary budget.</p></div>
-          <div className="metric-card"><b>{rec?.equity_floors_met ? "Every district meets its minimum" : "Some districts need more coverage"}</b><p>The least-covered district has {rec?.worst_region_coverage_pct.toFixed(1)}% coverage. A strong citywide average can still leave local gaps.</p></div>
-          <h3>Teams placed on the map</h3>
-          {typeCounts.map(([t, n]) => <div className="kv" key={t}><span>{({ StandardPatrol: "Standard patrol", MotoPatrol: "Motorcycle patrol", TacticalUnit: "Tactical team" } as Record<string, string>)[t] ?? t}</span><b>{n}</b></div>)}
-          <details><summary>District-by-district breakdown</summary><p className="help">Coverage compared with each district’s minimum target.</p>
-            {p.plan.recommended_allocation.per_region.map((r) => <div className="district-row" key={r.region_id}><b>{p.instance?.regions.find((x) => x.region_id === r.region_id)?.name ?? r.region_id}</b><span>{r.coverage_pct.toFixed(1)}% covered · target {r.floor_pct.toFixed(0)}%</span><span className={r.floor_met ? "positive" : "warn"}>{r.floor_met ? "Target met" : "Below target"}</span></div>)}
+            ? "Esta é a menor frota entre os planos testados que atende às metas de cobertura, tempo de resposta e setor."
+            : "O planejador sugere parar aqui porque adicionar unidades gera ganhos menores de cobertura. Este plano não atende a todas as metas de serviço; isso não comprova que a alocação seja ótima."}</p>
+          <div className="metric-card"><b>{rec?.pct_risk_covered.toFixed(1)}% de cobertura de risco modelada</b><p>Parcela da demanda ponderada do conjunto de dados coberta pelo modelo de resposta. Não representa a área territorial coberta nem uma previsão de crimes evitados.</p></div>
+          <div className="metric-card"><b>{rec?.mean_response_time_min.toFixed(1)} min de tempo médio de resposta modelado</b><p>Estimativa ponderada pela demanda, não uma garantia de chegada. Áreas não alcançadas recebem uma penalidade nessa média.</p></div>
+          <div className="metric-card"><b>{cost?.toFixed(1)} pontos de custo relativo</b><p>Soma dos custos das unidades alocadas no conjunto de dados. São pontos de comparação, não reais nem um orçamento monetário.</p></div>
+          <div className="metric-card"><b>{rec?.equity_floors_met ? "Todos os setores atingem o mínimo" : "Alguns setores precisam de mais cobertura"}</b><p>O setor com menor cobertura tem {rec?.worst_region_coverage_pct.toFixed(1)}%. Uma média alta na cidade ainda pode esconder lacunas locais.</p></div>
+          <h3>Equipes alocadas no mapa</h3>
+          {typeCounts.map(([t, n]) => <div className="kv" key={t}><span>{unitTypeLabel(t)}</span><b>{n}</b></div>)}
+          <details><summary>Detalhamento por setor</summary><p className="help">Cobertura comparada com a meta mínima de cada setor.</p>
+            {p.plan.recommended_allocation.per_region.map((r) => <div className="district-row" key={r.region_id}><b>{p.instance?.regions.find((x) => x.region_id === r.region_id)?.name ?? r.region_id}</b><span>{r.coverage_pct.toFixed(1)}% coberto · meta {r.floor_pct.toFixed(0)}%</span><span className={r.floor_met ? "positive" : "warn"}>{r.floor_met ? "Meta atingida" : "Abaixo da meta"}</span></div>)}
           </details>
-          <details><summary>Technical result details</summary><p className="help">{p.plan.summary_banner}</p><div className="kv"><span>Method</span><b>{p.plan.meta.algo}</b></div><div className="kv"><span>Calculation time</span><b>{p.plan.meta.elapsed_ms} ms</b></div></details>
+          <details><summary>Detalhes técnicos do resultado</summary><p className="help">{planSummary(p.plan)}</p><div className="kv"><span>Método</span><b>{p.plan.meta.algo}</b></div><div className="kv"><span>Tempo de cálculo</span><b>{p.plan.meta.elapsed_ms} ms</b></div></details>
         </section>
       )}
     </aside>
