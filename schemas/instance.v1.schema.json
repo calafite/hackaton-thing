@@ -87,7 +87,9 @@
           "name": { "type": "string" },
           "coverage_floor": { "type": "number", "minimum": 0, "maximum": 1 },
           "max_response_min": { "type": "number", "minimum": 0 },
-          "max_units": { "type": "integer", "minimum": 1 }
+          "max_units": { "type": "integer", "minimum": 1 },
+          "pop_density": { "type": "number", "minimum": 0 },
+          "pop_age_index": { "type": "number", "minimum": 0, "maximum": 1 }
         }
       }
     },
@@ -118,6 +120,7 @@
           "zone_tier": { "type": "string" },
           "weighted_crimes": { "type": "number", "minimum": 0 },
           "pop_density_norm": { "type": "number", "minimum": 0, "maximum": 1 },
+          "pop_age_norm": { "type": "number", "minimum": 0, "maximum": 1 },
           "circulation_poi_norm": { "type": "number", "minimum": 0, "maximum": 1 },
           "vulnerability_norm": { "type": "number", "minimum": 0, "maximum": 1 }
         }

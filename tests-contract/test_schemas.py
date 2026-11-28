@@ -1,6 +1,7 @@
 """Cross-tier contract smoke checks and JSON schema validation against specs/06 examples.
 """
 
+import copy
 import json
 from pathlib import Path
 
@@ -257,3 +258,123 @@ def test_negative_validations() -> None:
     bad_instance.pop("metadata")
     with pytest.raises(ValidationError):
         inst_validator.validate(bad_instance)
+
+
+def test_instance_demographic_fields_validation() -> None:
+    registry = get_registry()
+    validator = Draft202012Validator(load_schema("instance.v1.schema.json"), registry=registry)
+
+    # Positive: populated optional demographic fields (typical and boundary values)
+    for pop_density, pop_age_index, pop_age_norm in [
+        (12450.0, 0.48, 0.48),
+        (0.0, 0.0, 0.0),
+        (5000.0, 1.0, 1.0),
+    ]:
+        inst = copy.deepcopy(INSTANCE_EXAMPLE)
+        inst["regions"][0]["pop_density"] = pop_density
+        inst["regions"][0]["pop_age_index"] = pop_age_index
+        inst["microzones"][0]["pop_age_norm"] = pop_age_norm
+        validator.validate(inst)
+
+    # Positive: partial optional demographic fields
+    partial_region_only = copy.deepcopy(INSTANCE_EXAMPLE)
+    partial_region_only["regions"][0]["pop_density"] = 8200.5
+    validator.validate(partial_region_only)
+
+    partial_microzone_only = copy.deepcopy(INSTANCE_EXAMPLE)
+    partial_microzone_only["microzones"][0]["pop_age_norm"] = 0.65
+    validator.validate(partial_microzone_only)
+
+    # Negative: out-of-range and wrong-type demographic fields
+    invalid_cases = [
+        ("microzones", "pop_age_norm", 1.01),
+        ("microzones", "pop_age_norm", -0.01),
+        ("microzones", "pop_age_norm", "0.48"),
+        ("microzones", "pop_age_norm", None),
+        ("regions", "pop_density", -0.1),
+        ("regions", "pop_density", "12450"),
+        ("regions", "pop_density", None),
+        ("regions", "pop_age_index", 1.01),
+        ("regions", "pop_age_index", -0.01),
+        ("regions", "pop_age_index", "0.48"),
+        ("regions", "pop_age_index", None),
+    ]
+    for section, field, bad_value in invalid_cases:
+        bad_inst = copy.deepcopy(INSTANCE_EXAMPLE)
+        bad_inst[section][0][field] = bad_value
+        with pytest.raises(ValidationError):
+            validator.validate(bad_inst)
+
+
+def test_plan_request_busy_units_validation() -> None:
+    registry = get_registry()
+    validator = Draft202012Validator(load_schema("plan_request.v1.schema.json"), registry=registry)
+
+    base_busy_unit = {
+        "unit_id": "RP-09",
+        "unit_type": "StandardPatrol",
+        "incident_cell_id": 412,
+        "release_eta_min": 22.0,
+    }
+
+    # Positive: empty array, specs/06 example, boundary values, and inline enriched instance
+    for busy_units in [
+        [],
+        [base_busy_unit],
+        [
+            {
+                "unit_id": "MOTO-02",
+                "unit_type": "MotoPatrol",
+                "incident_cell_id": 0,
+                "release_eta_min": 0.0,
+            }
+        ],
+    ]:
+        req = copy.deepcopy(PLAN_REQUEST_EXAMPLE)
+        req["busy_units"] = busy_units
+        validator.validate(req)
+
+    inline_inst = copy.deepcopy(INSTANCE_EXAMPLE)
+    inline_inst["regions"][0]["pop_density"] = 12450.0
+    inline_inst["regions"][0]["pop_age_index"] = 0.48
+    inline_inst["microzones"][0]["pop_age_norm"] = 0.48
+    inline_req = copy.deepcopy(PLAN_REQUEST_EXAMPLE)
+    inline_req.pop("instance_ref")
+    inline_req["instance"] = inline_inst
+    inline_req["busy_units"] = [copy.deepcopy(base_busy_unit)]
+    validator.validate(inline_req)
+
+    # Negative: missing each required field in busy_units item
+    for required_field in ("unit_id", "unit_type", "incident_cell_id", "release_eta_min"):
+        bad_req = copy.deepcopy(PLAN_REQUEST_EXAMPLE)
+        bad_item = copy.deepcopy(base_busy_unit)
+        bad_item.pop(required_field)
+        bad_req["busy_units"] = [bad_item]
+        with pytest.raises(ValidationError):
+            validator.validate(bad_req)
+
+    # Negative: invalid values, wrong types, and extra unknown property
+    invalid_busy_payloads = [
+        None,
+        {},
+        ["RP-09"],
+        [dict(base_busy_unit, release_eta_min=-0.1)],
+        [dict(base_busy_unit, release_eta_min="22.0")],
+        [dict(base_busy_unit, incident_cell_id=-1)],
+        [dict(base_busy_unit, incident_cell_id=1.5)],
+        [dict(base_busy_unit, unit_id=123)],
+        [dict(base_busy_unit, unit_type=None)],
+        [dict(base_busy_unit, prior_pb_id=0)],
+        [dict(base_busy_unit, extra_field="unexpected")],
+    ]
+    for payload in invalid_busy_payloads:
+        bad_req = copy.deepcopy(PLAN_REQUEST_EXAMPLE)
+        bad_req["busy_units"] = payload
+        with pytest.raises(ValidationError):
+            validator.validate(bad_req)
+
+    # Negative: invalid demographic field via inline instance $ref
+    bad_inline_req = copy.deepcopy(inline_req)
+    bad_inline_req["instance"]["microzones"][0]["pop_age_norm"] = 1.5
+    with pytest.raises(ValidationError):
+        validator.validate(bad_inline_req)

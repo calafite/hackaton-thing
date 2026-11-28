@@ -27,6 +27,20 @@
       "type": "object",
       "additionalProperties": { "type": "integer", "minimum": 0 }
     },
+    "busy_units": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["unit_id", "unit_type", "incident_cell_id", "release_eta_min"],
+        "additionalProperties": false,
+        "properties": {
+          "unit_id": { "type": "string" },
+          "unit_type": { "type": "string" },
+          "incident_cell_id": { "type": "integer", "minimum": 0 },
+          "release_eta_min": { "type": "number", "minimum": 0 }
+        }
+      }
+    },
     "sla": {
       "type": "object",
       "additionalProperties": false,

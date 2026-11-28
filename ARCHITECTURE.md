@@ -30,16 +30,28 @@ and how each unit class can safely operate), across two operational modes:
 
 ### Spatial sets & composite demand
 
-- **Demand microzones ($I$)**: Fine hexagonal H3 resolution-9 cells (~175 m
-  edge) partitioned into administrative regions $r \in R$ (SSP-SP *delegacia*
-  districts / PMESP battalion sectors).
+- **Demand microzones ($I$) & administrative regions ($R$)**: Fine hexagonal H3
+  resolution-9 cells (~175 m edge) partitioned into administrative regions
+  $r \in R$ (SSP-SP *delegacia* districts / PMESP battalion sectors). Regions
+  carry demographic metrics (`pop_density`, `pop_age_index`) and aggregate
+  constituent microzone crime and context indicators (`weighted_crimes`,
+  `pop_density_norm`, `pop_age_norm`, `circulation_poi_norm`,
+  `vulnerability_norm`) into regional attention weight $D_r = \sum_{i \in r} D_i$.
 - **Composite Demand Index ($D_i \ge 0$)**: Dampens extreme incident outliers
-  via logarithmic scaling modulated by `[0, 1]`-normalised urban context:
-  $$D_i = \ln(1 + \text{WeightedCrimes}_i) \times \left(w_1 \widehat{\text{PopDensity}}_i + w_2 \widehat{\text{CirculationPOI}}_i + w_3 \widehat{\text{Vulnerability}}_i\right)$$
+  via logarithmic scaling modulated by `[0, 1]`-normalised demographic and urban
+  context — combining **population density** and **population age** (IBGE Censo
+  2022 youth/elderly age-risk profile `pop_age_norm`) alongside circulation POIs
+  and socio-territorial vulnerability:
+  $$D_i = \ln(1 + \text{WeightedCrimes}_i) \times \left(w_1 \cdot \widehat{\text{Demog}}_i + w_2 \cdot \widehat{\text{CirculationPOI}}_i + w_3 \cdot \widehat{\text{Vulnerability}}_i + \varepsilon_{\text{base}}\right)$$
+  where $\widehat{\text{Demog}}_i = \alpha_{\text{dens}} \cdot \widehat{\text{PopDensity}}_i + \alpha_{\text{age}} \cdot \widehat{\text{PopAge}}_i$
+  ($\alpha_{\text{dens}} + \alpha_{\text{age}} = 1$, default $0.65 / 0.35$;
+  equivalently an explicit 4-factor blend with $w_{\text{dens}} = w_1 \alpha_{\text{dens}}$
+  and $w_{\text{age}} = w_1 \alpha_{\text{age}}$).
 - **Candidate Base Points ($J$)**: Actionable street-network stand positions
-  extracted from OpenStreetMap (intersections, arterials, enclave perimeter
-  access corridors, squares, bridge/viaduct/tunnel exits) — never arbitrary
-  hexagon centroids that may fall on rivers, rail yards, or steep hillsides.
+  extracted from OpenStreetMap (intersections, arterials, perimeter access
+  corridors bordering `RestrictedRoad` / `HighArmedRisk` sectors, squares,
+  bridge/viaduct/tunnel exits) — never arbitrary hexagon centroids that may
+  fall on rivers, rail yards, or steep hillsides.
 - **Road travel times ($t_{ij}$, $t_{jj'}$)**: Precomputed directional road
   travel times via OSRM / OSM routing graphs (replacing straight-line distance).
 
@@ -54,29 +66,42 @@ $$C_i(x) = 1 - \prod_{u \in U_{\text{avail}}} \left(1 - p_{i, x_u, \text{type}(u
 
 Hard operational doctrine constraints govern feasible placements $x$:
 
-- **`ZoneTier` & `UnitType` compatibility**: Microzones and Base Points carry
-  `RegularUrban`, `RestrictedRoad` (*vielas*/high slope), or `HighArmedRisk`.
-  MVP models 3 unit types: `StandardPatrol` (*Radiopatrulha*), `MotoPatrol`
-  (*Motopatrulha*), and `TacticalUnit` (*Unidade Tática*).
-- **Perimeter containment & tactical pairing**: Interior Base Points in
-  `HighArmedRisk` zones block `StandardPatrol`/`MotoPatrol` while perimeter
-  access-corridor Base Points remain eligible to cover escape routes and
-  adjacent urban cells. `TacticalUnit` teams may enter `HighArmedRisk` zones
-  only under mandatory force pairing (`min_paired_units >= 2`).
+- **`ZoneTier` & `UnitType` compatibility (macro-polygon/sector + microzone/PB)**:
+  Dangerous-region classifications (`RegularUrban < RestrictedRoad < HighArmedRisk`)
+  apply at **both** the macro-polygon/sector level (armed-risk intelligence
+  enclaves, steep/precarious GeoSampa sectors) and the microzone/Base-Point
+  level (local OSM road geometry, slope $>18\%$, micro-risk) via `max`-severity
+  inheritance. MVP models 3 unit types: `StandardPatrol` (*Radiopatrulha*),
+  `MotoPatrol` (*Motopatrulha*), and `TacticalUnit` (*Unidade Tática*).
+- **Interior exclusion, perimeter containment & tactical pairing**: Interior
+  Base Points inside `RestrictedRoad` polygons/microzones exclude
+  `StandardPatrol` (and `TacticalUnit` unless `car_passable`), allowing
+  `MotoPatrol`; interior Base Points inside `HighArmedRisk` polygons/sectors
+  exclude both `StandardPatrol` and `MotoPatrol`, permitting `TacticalUnit`
+  only under mandatory force pairing (`min_paired_units >= 2`). Meanwhile,
+  exterior arterial/throat Base Points (`is_perimeter_access: true`) along
+  the boundary of restricted polygons/sectors remain eligible for
+  `StandardPatrol`, `MotoPatrol`, and `TacticalUnit` to maintain perimeter
+  containment (attenuated border coverage $\gamma_{\text{perim}}$) and cover
+  adjacent urban cells.
 - **Physical stacking caps**: `max_units` per Base Point $j$ and per region $r$.
 
 ### Extension 1 — Territorial equity (soft search penalty + hard SLA gate)
 
 Let $c_r(x) = \frac{\sum_{i \in r} D_i C_i(x)}{D_r}$ be the demand-weighted
-coverage fraction of region $r \in R$ (where $D_r = \sum_{i \in r} D_i$).
-Enforcing hard per-region floors inside local search renders small-$P$ states
-($P = 1 \dots 10$) infeasible during fleet-sizing sweeps. PatrolOpt therefore
-combines:
+coverage fraction of region $r \in R$, where $D_r = \sum_{i \in r} D_i$ encodes
+the region's combined historical crime severity, demographic exposure
+(`pop_density` / `pop_density_norm`, `pop_age_index` / `pop_age_norm`), POI
+activity, and socio-territorial vulnerability. Enforcing hard per-region floors inside local search renders
+small-$P$ states ($P = 1 \dots 10$) infeasible during fleet-sizing sweeps.
+PatrolOpt therefore combines:
 
 1. **Soft floor + maximin penalties inside the search objective**:
    $$\text{EquityPenalty}(x) = -\lambda_1 \min_{r \in R} c_r(x) + \lambda_2 \sum_{r \in R} \max(0, f_r - c_r(x)) \cdot D_r$$
    lifting the worst-off district ($\lambda_1$, cf. Marín et al. 2023) and
-   pricing regional floor deficits ($\lambda_2$).
+   pricing regional floor deficits weighted by regional attention $D_r$
+   ($\lambda_2$, with floors $f_r$ optionally informed by regional age-risk and
+   vulnerability metrics).
 2. **Hard floor / SLA gating when recommending $P^*$**: A candidate fleet size
    $P$ is flagged SLA-compliant only once regional floors and citywide coverage
    / response-time targets are met.
@@ -132,8 +157,8 @@ Deep-dive specifications live in `specs/`:
 | Spec File | Scope |
 |---|---|
 | [specs/01-architecture-and-scope.md](specs/01-architecture-and-scope.md) | High-risk enclave problem, pivot rationale, São Paulo context, MVP guardrails |
-| [specs/02-spatial-and-demand-model.md](specs/02-spatial-and-demand-model.md) | H3 res-9 grid $I$, OSM Base Points $J$, OSRM $t_{ij}$, composite $D_i$, $1 - \prod(1 - p_{ij})$ |
-| [specs/03-operational-doctrine.md](specs/03-operational-doctrine.md) | `ZoneTier`, 3 `UnitType`s, perimeter containment, pairing, caps, regional equity |
+| [specs/02-spatial-and-demand-model.md](specs/02-spatial-and-demand-model.md) | H3 res-9 grid $I$, regions $R$, OSM Base Points $J$, OSRM $t_{ij}$, composite $D_i$ (incl. `pop_age_norm`) & $D_r$, $1 - \prod(1 - p_{ij})$ |
+| [specs/03-operational-doctrine.md](specs/03-operational-doctrine.md) | Macro/micro `ZoneTier`, 3 `UnitType`s, perimeter containment, pairing, caps, regional equity |
 | [specs/04-fleet-sizing-and-shift-planning.md](specs/04-fleet-sizing-and-shift-planning.md) | Marginal cost-benefit, $P = 1 \dots P_{\max}$ elbow curve, SLA & inflection $P^*$ |
 | [specs/05-dynamic-redeployment.md](specs/05-dynamic-redeployment.md) | `Available`/`BusyOnIncident` state machine, hysteresis objective, 3 hard move limits |
 | [specs/06-engine-api-and-ui-presets.md](specs/06-engine-api-and-ui-presets.md) | Rust $O(|\mathcal{N}(j)|)$ delta eval, `"schema": 1` JSON contracts, MILP oracle, 3 UI presets |
@@ -142,9 +167,9 @@ Deep-dive specifications live in `specs/`:
 
 | Source | Content | Use |
 |---|---|---|
-| SSP-SP Transparência | Geocoded BOs (`SPDadosCriminais_YYYY.xlsx`, 2015+) | Crime severity counts per H3 res-9 microzone |
-| dadoscrimesp.com.br (CC BY-SA) | Delegacia GeoJSON polygons, monthly series, Censo-2022 population | Region partition `R`, `PopDensity` factor, baseline comparisons |
-| GeoSampa | District/sector boundaries, slope/viela & social vulnerability layers | `Vulnerability` factor, `RestrictedRoad` / `HighArmedRisk` tier inputs |
+| SSP-SP Transparência | Geocoded BOs (`SPDadosCriminais_YYYY.xlsx`, 2015+) | Crime severity counts per H3 res-9 microzone & region |
+| dadoscrimesp.com.br (CC BY-SA) + IBGE Censo 2022 | Delegacia GeoJSON polygons, monthly series, Censo-2022 tract population & age brackets | Region partition `R`, `PopDensity` & `PopAge` (`pop_age_norm`) factors, baseline comparisons |
+| GeoSampa | District/sector boundaries, slope/viela & social vulnerability layers | `Vulnerability` factor, macro-polygon/sector & local `RestrictedRoad` / `HighArmedRisk` tier inputs |
 | OpenStreetMap + OSRM/OSMnx | SP road graph, intersections, arterials, POIs | Candidate Base Points `J`, `CirculationPOI` factor, travel times $t_{ij}, t_{jj'}$ |
 | SPSafe (HuggingFace) | Cleaned SSP ETL 2003–2022 | Fallback crime history if raw SSP portal files are unavailable |
 
@@ -202,8 +227,10 @@ $100\text{ ms}$.
    via outer-approximation tangent cuts to give a provable optimality-gap bound.
 4. **Reproducibility**: Identical `(instance, seed, budget)` yields byte-for-byte
    identical plans and rebalance moves.
-5. **Operational sanity**: High-risk interior PBs never receive isolated
-   `StandardPatrol` units; small coverage perturbations below
+5. **Operational sanity**: Interior `HighArmedRisk` and `RestrictedRoad`
+   macro-polygons/PBs never receive prohibited unit types (`StandardPatrol`,
+   unpaired `TacticalUnit`, or `MotoPatrol` inside `HighArmedRisk`), while
+   perimeter PBs remain eligible; small coverage perturbations below
    `min_gain_threshold` trigger zero rebalance moves.
 
 ## 7. Demo story (web frontend)

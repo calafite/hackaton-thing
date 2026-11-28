@@ -36,8 +36,8 @@ Because $|\mathcal{N}(j)| \approx 15\text{–}30$ H3 resolution-9 cells within $
 
 | Mode | Constructive Phase | Intensification / Metaheuristic | Target Latency |
 |---|---|---|---|
-| **Static Fleet Sweep (`POST /plan`)** | Greedy marginal gain per unit cost (with atomic 2-unit `TacticalUnit` pair insertion on `HighArmedRisk` PBs and regional deficit bonus). | First-improvement relocate/swap local search + Adaptive Iterated Local Search (ILS) / geographically coherent Ruin & Recreate, warm-started sequentially from $P=1$ to $P_{\max}$. | **$< 100\text{ ms}$** for full $P = 1 \dots 35$ curve |
-| **Dynamic Rebalance (`POST /rebalance`)** | Mandatory doctrinal safety repair (if an isolated `TacticalUnit` exists in `HighArmedRisk`) + greedy 1-to-$K_{\max}$ move construction within $\mathcal{R}(u)$ (`t_pb <= max_reposition_minutes`). | Bounded $k$-move local search / branch-and-bound over reachable set $\mathcal{R}(u)$ ($|\mathcal{R}(u)| \approx 20$, $K_{\max} \le 3$) + `min_gain_threshold` gate. | **$< 5\text{ ms}$** per incident event |
+| **Static Fleet Sweep (`POST /plan`)** | Subtracts any pre-committed `busy_units` from `p_max`/`fleet_pool` (zero preventive coverage, fixed/immovable), then runs greedy marginal gain per unit cost (atomic 2-unit `TacticalUnit` pair insertion on `HighArmedRisk` PBs + regional deficit bonus). | First-improvement relocate/swap local search + Adaptive Iterated Local Search (ILS) / geographically coherent Ruin & Recreate, warm-started sequentially across $P = \max(1, P_{\text{busy}}) \dots P_{\max}$. | **$< 100\text{ ms}$** for full $P = 1 \dots 35$ curve |
+| **Dynamic Rebalance (`POST /rebalance`)** | Mandatory doctrinal safety repair (if an isolated `TacticalUnit` exists in `HighArmedRisk`) + greedy 1-to-$K_{\max}$ move construction within $\mathcal{R}(u)$ (`t_pb <= max_reposition_minutes`) minimizing $J_{\text{rebal}}$ (explicit transit $\lambda_{\text{dist}}$ + fixed move $\lambda_{\text{switch}}$ costs). | Bounded $k$-move local search / branch-and-bound over reachable set $\mathcal{R}(u)$ ($|\mathcal{R}(u)| \approx 20$, $K_{\max} \le 4$) + `min_gain_threshold` hysteresis gate. | **$< 5\text{ ms}$** per incident event |
 
 ---
 
@@ -108,7 +108,15 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
     }
   ],
   "regions": [
-    { "region_id": "dp_001_se", "name": "01º DP - Sé", "coverage_floor": 0.60, "max_response_min": 6.0, "max_units": 8 }
+    {
+      "region_id": "dp_001_se",
+      "name": "01º DP - Sé",
+      "coverage_floor": 0.60,
+      "max_response_min": 6.0,
+      "max_units": 8,
+      "pop_density": 12450.0,
+      "pop_age_index": 0.48
+    }
   ],
   "microzones": [
     {
@@ -120,6 +128,7 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
       "zone_tier": "RegularUrban",
       "weighted_crimes": 14.5,
       "pop_density_norm": 0.42,
+      "pop_age_norm": 0.48,
       "circulation_poi_norm": 0.96,
       "vulnerability_norm": 0.58
     }
@@ -147,6 +156,7 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
   ]
 }
 ```
+*(Optional demographic fields: `regions[].pop_density` ($\ge 0$), `regions[].pop_age_index` ($\in [0, 1]$), and `microzones[].pop_age_norm` ($\in [0, 1]$) are optional in `schemas/instance.v1.schema.json`. When age-risk data is supplied, `solver-core` computes $\widehat{\text{Demog}}_i = 0.65 \cdot \text{pop\_density\_norm}_i + 0.35 \cdot \widehat{\text{PopAge}}_i$ (default $(\alpha_{\text{dens}}, \alpha_{\text{age}}) = (0.65, 0.35)$) feeding into composite demand $D_i$, using `microzones[].pop_age_norm` or falling back to the parent region's `regions[].pop_age_index` when microzone `pop_age_norm` is omitted; when neither `pop_age_norm` nor `pop_age_index` is present, $\widehat{\text{Demog}}_i$ falls back cleanly to `pop_density_norm` ($\alpha_{\text{dens}} = 1.0, \alpha_{\text{age}} = 0.0$) per [02-spatial-and-demand-model.md](02-spatial-and-demand-model.md) §3.)*
 
 ### 3.2 `POST /plan` — Shift Planning & Fleet Sizing
 
@@ -162,6 +172,14 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
     "MotoPatrol": 6,
     "TacticalUnit": 4
   },
+  "busy_units": [
+    {
+      "unit_id": "RP-09",
+      "unit_type": "StandardPatrol",
+      "incident_cell_id": 412,
+      "release_eta_min": 22.0
+    }
+  ],
   "sla": {
     "min_coverage_pct": 85.0,
     "max_mean_response_min": 5.0,
@@ -174,7 +192,7 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
   }
 }
 ```
-*(Inline `"instance": { ... }` is also accepted in place of `"instance_ref"`.)*
+*(Inline `"instance": { ... }` is also accepted in place of `"instance_ref"`. `"busy_units"` is optional and defaults to `[]`; each element carries `unit_id`, `unit_type`, `incident_cell_id`, and `release_eta_min`, matching `BusyOnIncident` operational semantics from §3.3 / [05-dynamic-redeployment.md](05-dynamic-redeployment.md). Pre-committed busy units contribute zero preventive coverage, remain fixed/immovable during planning without consuming `max_units_pb` or satisfying `min_paired_units >= 2`, and count against `p_max` and `fleet_pool[unit_type]`. Requests where `len(busy_units) > p_max` or per-type busy counts exceed `fleet_pool` fail validation with HTTP `422`.)*
 
 **Response**:
 ```json
@@ -183,10 +201,19 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
   "recommended_p": 18,
   "recommendation_basis": "sla_target_met",
   "elbow_p": 19,
-  "summary_banner": "Recommended optimal fleet for this shift: 18 units (covers 86.2% of weighted risk at 4.7 min mean response; above 19 units, marginal gain drops below 0.8% per unit).",
+  "summary_banner": "Recommended optimal fleet for this shift: 18 units (17 available at Base Points + 1 pre-committed busy; covers 86.2% of weighted risk at 4.7 min mean response; above 19 units, marginal gain drops below 0.8% per unit).",
   "sizing_curve": [
     {
       "p": 1,
+      "pct_risk_covered": 0.0,
+      "marginal_risk_gain_pct": 0.0,
+      "mean_response_time_min": 15.0,
+      "worst_region_coverage_pct": 0.0,
+      "equity_floors_met": false,
+      "sla_met": false
+    },
+    {
+      "p": 2,
       "pct_risk_covered": 14.8,
       "marginal_risk_gain_pct": 14.8,
       "mean_response_time_min": 11.9,
@@ -209,6 +236,7 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
   "meta": { "algo": "ils", "seed": 1, "elapsed_ms": 42 }
 }
 ```
+*(In the response, `sizing_curve[].p`, `recommended_p`, and `recommended_allocation.p` report the **total shift fleet budget** $P = P_{\text{busy}} + P_{\text{avail}}$, starting at $P = \max(1, P_{\text{busy}})$. Above, with 1 busy unit `RP-09`, `p = 1` has zero available units and `0.0%` coverage, while `recommended_allocation.assignments` lists the $18 - 1 = 17$ available Base-Point placements — abbreviated above — alongside `RP-09` remaining committed on its incident.)*
 
 ### 3.3 `POST /rebalance` — Dynamic Mid-Shift Redeployment
 
@@ -293,3 +321,4 @@ Instead of overwhelming judges with 10 raw mathematical sliders, the UI presents
 - **Stable / Low Movement**: Prioritizes territorial continuity and neighborhood familiarity; moves at most 1 nearby unit within 5 minutes and only when a major coverage hole opens.
 - **Balanced (Default)**: Standard shift profile balancing hotspot deterrence, district equity, and selective 1–2 unit backfills within 8 minutes.
 - **Maximum Response**: High-alert surge profile (e.g., major event night or peak Friday robbery window) prioritizing commercial/transit circulation corridors, tighter response times, and aggressive gap recovery.
+- **Anti-Churn Move-Cost Discipline Across All Presets**: Every preset explicitly penalizes both per-minute transit downtime ($\lambda_{\text{dist}} \cdot t_{\text{pb}}$) and fixed per-unit dispatch friction ($\lambda_{\text{switch}}$) alongside hard bounds ($K_{\max}, T_{\text{reposition}}^{\max}, \tau_{\text{gain}}$). Consequently, `/rebalance` never needlessly dislodges the entire fleet—even under `max_response`, units move only when expected risk recovery strictly outweighs transit loss and switching cost (see [05-dynamic-redeployment.md](05-dynamic-redeployment.md) §3–4).

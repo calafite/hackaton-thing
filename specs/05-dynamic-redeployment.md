@@ -41,29 +41,29 @@ stateDiagram-v2
 
 If the backend simply re-ran static `/plan` from scratch over the remaining $|U_{\text{avail}}|$ units after every theft report, a single incident in Zona Sul could trigger a cascading chain reaction relocating 12 patrol cars across São Paulo. Crews would spend their shift driving between Base Points instead of patrolling, burning fuel and frustrating commanders.
 
-To enforce **operational inertia (hysteresis)**, `/rebalance` minimizes uncovered risk and regional inequity jointly with explicit movement penalties relative to the current positions $x^{\text{curr}} = (x_u^{\text{curr}})_{u \in U_{\text{avail}}}$:
+To enforce **operational inertia (hysteresis)** and ensure rebalancing never needlessly dislodges the entire fleet, `/rebalance` minimizes uncovered risk and regional inequity jointly with **explicit per-minute transit and fixed per-unit move costs** relative to current positions $x^{\text{curr}} = (x_u^{\text{curr}})_{u \in U_{\text{avail}}}$:
 
-$$\min_{x \in \mathcal{X}_{\text{dyn}}(x^{\text{curr}})} \; \underbrace{F_{\text{static}}(x)}_{\substack{\text{UncoveredRisk}(x) \\ + \text{EquityPenalty}(x)}} + \underbrace{\lambda_{\text{dist}} \sum_{u \in U_{\text{avail}}} t_{\text{pb}}\!\left(x_u^{\text{curr}}, x_u\right)}_{\substack{\text{fuel + transit time} \\ \text{out of preventive patrol}}} + \underbrace{\lambda_{\text{switch}} \sum_{u \in U_{\text{avail}}} \mathbb{I}\!\left(x_u \neq x_u^{\text{curr}}\right)}_{\substack{\text{fixed dispatch friction} \\ \text{of moving a crew}}}$$
+$$\min_{x \in \mathcal{X}_{\text{dyn}}(x^{\text{curr}})} \; J_{\text{rebal}}(x) := \underbrace{F_{\text{static}}(x)}_{\substack{\text{UncoveredRisk}(x) \\ + \text{EquityPenalty}(x)}} + \underbrace{\lambda_{\text{dist}} \sum_{u \in U_{\text{avail}}} t_{\text{pb}}\!\left(x_u^{\text{curr}}, x_u\right)}_{\substack{\text{fuel + transit time} \\ \text{out of preventive patrol}}} + \underbrace{\lambda_{\text{switch}} \sum_{u \in U_{\text{avail}}} \mathbb{I}\!\left(x_u \neq x_u^{\text{curr}}\right)}_{\substack{\text{fixed dispatch friction} \\ \text{of moving a crew}}}$$
 
 ### Term Roles & Dimensional Scaling
 - **$F_{\text{static}}(x)$**: Evaluates uncovered composite demand $\sum_{i \in I} D_i (1 - C_i(x))$ plus regional equity penalties using **only** `Available` units (`BusyOnIncident` units contribute $0$).
 - **$t_{\text{pb}}(x_u^{\text{curr}}, x_u)$**: Precomputed road travel time in minutes from unit $u$'s current Base Point to candidate Base Point $x_u$ ($t_{\text{pb}}(j, j) = 0$).
-- **$\lambda_{\text{dist}} \ge 0$**: Per-minute movement penalty (scaled internally by mean per-unit demand share $\bar{D}_u = D_{\text{total}} / \max(1, |U_{\text{shift}}|)$ so preset values remain dimensionless across small and large cities). Penalizes long relocations that leave the moving unit unproductive while in transit.
-- **$\lambda_{\text{switch}} \ge 0$**: Fixed activation cost per relocated unit (also scaled by $\bar{D}_u$). Suppresses trivial 1–2 block micro-adjustments that yield negligible risk improvement.
+- **$\lambda_{\text{dist}} \ge 0$**: Explicit per-minute transit penalty (scaled internally by mean per-unit demand share $\bar{D}_u = D_{\text{total}} / \max(1, |U_{\text{shift}}|)$ so preset values remain dimensionless across small and large cities). Directly prices lost preventive availability while a unit is in transit.
+- **$\lambda_{\text{switch}} \ge 0$**: Explicit fixed move cost per relocated unit (also scaled by $\bar{D}_u$). Suppresses trivial 1–2 block micro-adjustments and prevents churning unaffected units even when $K_{\max} > 1$.
 
 ---
 
 ## 4. Three Hard Operational Constraints
 
-In addition to soft objective penalties, `/rebalance` enforces three hard feasibility gates directly inside the search neighborhood $\mathcal{X}_{\text{dyn}}(x^{\text{curr}})$:
+Working in tandem with the explicit transit ($\lambda_{\text{dist}} \cdot t_{\text{pb}}$) and fixed move ($\lambda_{\text{switch}}$) costs in $J_{\text{rebal}}(x)$, `/rebalance` enforces three hard feasibility gates directly inside the search neighborhood $\mathcal{X}_{\text{dyn}}(x^{\text{curr}})$ so that rebalancing never dislodges the entire fleet:
 
 ### Constraint 1 — Movement Budget (`max_relocations`)
 At most $K_{\max}$ available units may change Base Points in response to an event:
 
 $$\sum_{u \in U_{\text{avail}}} \mathbb{I}\!\left(x_u \neq x_u^{\text{curr}}\right) \le \text{max\_relocations}$$
 
-- **Typical value**: `2` or `3` units per rebalance trigger.
-- **Effect**: Guarantees dispatchers receive a concise, human-actionable radio directive (e.g., *"Move RP-104 from Praça da Árvore to Av. Jabaquara; move Moto-12 to Rua Vergueiro"*) rather than a fleet-wide shuffle.
+- **Typical value**: `2` or `3` units per rebalance trigger (`1`, `2`, or `4` across named presets in [06-engine-api-and-ui-presets.md](06-engine-api-and-ui-presets.md)).
+- **Effect**: Guarantees dispatchers receive a concise, human-actionable radio directive (e.g., *"Move RP-104 from Praça da Árvore to Av. Jabaquara; move Moto-12 to Rua Vergueiro"*) rather than a fleet-wide shuffle, while $\lambda_{\text{switch}}$ ensures even that small budget is only used when each move yields net gain above its fixed dispatch cost.
 
 ### Constraint 2 — Maximum Reposition Radius (`max_reposition_minutes`)
 No available unit may drive longer than $T_{\text{reposition}}^{\max}$ minutes solely to backfill temporary preventive coverage:
@@ -83,8 +83,8 @@ And define the fraction of the newly opened **incident coverage hole** recovered
 $$\text{PctHoleRecovered} = 100 \times \frac{\text{UncoveredRisk}(x^{\text{curr}}) - \text{UncoveredRisk}(x^*)}{\max\!\left(\varepsilon, \; \text{UncoveredRisk}(x^{\text{curr}}) - \text{UncoveredRisk}(x^{\text{pre\_incident}})\right)}$$
 
 If **either**:
-1. Objective does not strictly improve ($J_{\text{rebal}}(x^*) \ge J_{\text{rebal}}(x^{\text{curr}})$), **or**
-2. $\Delta \text{PctRiskRecovered} < \text{min\_gain\_threshold\_pct}$ (e.g., `< 0.5%` citywide risk or hole already buffered by an overlapping backup unit),
+1. Net hysteresis objective does not strictly improve ($J_{\text{rebal}}(x^*) \ge J_{\text{rebal}}(x^{\text{curr}})$—meaning coverage/equity gains fail to outweigh the explicit transit $\lambda_{\text{dist}}$ and fixed move $\lambda_{\text{switch}}$ costs), **or**
+2. $\Delta \text{PctRiskRecovered} < \text{min\_gain\_threshold\_pct}$ (e.g., `< 0.7%` citywide risk in `balanced`, or hole already buffered by an overlapping backup unit),
 
 then the solver **rejects all moves** and returns $x^{\text{curr}}$ (`rebalance_triggered: false`, `relocations: []`, `total_transit_minutes: 0.0`).
 
