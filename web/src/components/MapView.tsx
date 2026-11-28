@@ -298,7 +298,11 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         if (map.queryRenderedFeatures(e.point, { layers: ["cells", ...markerLayers] }).length) return;
         cellPopup(e);
       });
-      map.on("click", "pbs", pbPopup);
+      map.on("click", "pbs", (e) => {
+        // team markers render above unassigned base points; let them handle the click
+        if (map.queryRenderedFeatures(e.point, { layers: ["units-point", "units-cluster"] }).length) return;
+        pbPopup(e);
+      });
       map.on("click", "units-point", pbPopup);
       map.on("click", "units-cluster", async (e) => {
         const feature = e.features?.[0];
