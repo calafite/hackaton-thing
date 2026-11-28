@@ -16,7 +16,7 @@ use crate::store::load_instance_file;
 #[derive(Debug, Parser)]
 #[command(
     name = "solver",
-    about = "PatrolOpt solver: HTTP API (default) and one-shot plan / rebalance CLI",
+    about = "Yama solver: HTTP API (default) and one-shot plan / rebalance CLI",
     args_conflicts_with_subcommands = true
 )]
 pub struct Cli {
