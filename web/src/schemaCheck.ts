@@ -47,6 +47,9 @@ export function checkInstance(raw: unknown): CheckResult {
   for (const k of missing(pairs[0] ?? {}, REQ_PAIR)) errors.push(`travel_pb_to_cell[0]: campo "${k}" ausente`);
   for (const k of missing(regions[0] ?? {}, REQ_REGION)) errors.push(`regions[0]: campo "${k}" ausente`);
   for (const k of missing(catalog[0] ?? {}, REQ_UNIT)) errors.push(`unit_catalog[0]: campo "${k}" ausente`);
+  if (catalog.some((u) => u.available_units == null)) {
+    warnings.push("unit_catalog sem available_units — informe quantos veículos de cada tipo existem para que o planejador possa usar toda a frota");
+  }
 
   if (errors.length) return { ok: false, errors, warnings, fixes };
 
@@ -93,7 +96,7 @@ export function checkInstance(raw: unknown): CheckResult {
 export const CONVERSION_CHECKLIST = `Para converter dados em uma instância (schema v1), inclua:
 • schema: 1
 • metadata: {instance_id, region_name, data_source, synthetic_fallback_used, demand_epsilon_base}
-• unit_catalog: tipos de unidade com {unit_type, unit_cost, p_max, tau_sla_min, kappa, t_cutoff_min, allowed_zone_tiers, high_risk_min_paired}
+• unit_catalog: tipos de unidade com {unit_type, unit_cost, p_max, tau_sla_min, kappa, t_cutoff_min, allowed_zone_tiers, high_risk_min_paired, available_units (quantos veículos desse tipo existem)}
 • regions: {region_id, name, coverage_floor (0-1), max_response_min, max_units (int≥1)} — pop_density e pop_age_index são opcionais
 • microzones: {cell_id (int), lat, lon, region_id, zone_tier ("RegularUrban"|"RestrictedRoad"|"HighArmedRisk"), weighted_crimes, pop_density_norm, circulation_poi_norm, vulnerability_norm} (+ pop_age_norm opcional) — todas as normas em [0,1]
 • base_points: {pb_id (int), external_id, name, lat, lon, region_id, zone_tier, is_perimeter_access, allowed_unit_types[], min_paired_units≥1, max_units≥min_paired}

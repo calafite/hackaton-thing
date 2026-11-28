@@ -193,7 +193,7 @@ def assemble(
     return {
         "schema": 1,
         "metadata": meta,
-        "unit_catalog": config.UNIT_CATALOG,
+        "unit_catalog": config.unit_catalog(),
         "regions": _regions_json(regions, cells, pbs),
         "microzones": [
             {
@@ -301,6 +301,7 @@ def downsample(instance: dict, max_cells: int = 200, max_pbs: int = 80) -> dict:
     out = dict(instance)
     out["metadata"] = dict(instance["metadata"])
     out["metadata"]["instance_id"] += "-small"
+    out["unit_catalog"] = config.unit_catalog(config.FLEET_COUNTS_SMALL)
     out["regions"] = [r for r in instance["regions"] if r["region_id"] in set(sub["region_id"])]
     out["microzones"] = sub.to_dict("records")
     out["base_points"] = keep_pb.to_dict("records")

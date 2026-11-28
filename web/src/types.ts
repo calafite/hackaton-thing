@@ -17,6 +17,7 @@ export interface UnitSpec {
   t_cutoff_min: number;
   allowed_zone_tiers: string[];
   high_risk_min_paired: number | null;
+  available_units?: number;
 }
 
 export interface Region {

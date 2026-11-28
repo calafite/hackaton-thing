@@ -70,7 +70,10 @@ export function solveLocal(inst: Instance, req: PlanRequest): PlanResponse {
   const bestT = new Array<number>(nCells).fill(T_PEN);
   const unitsAtPb = new Array<number>(inst.base_points.length).fill(0);
   const unitsInRegion = new Map<string, number>();
-  const pool = { ...(req.fleet_pool ?? {}) };
+  const declared = inst.unit_catalog.some((u) => u.available_units != null)
+    ? Object.fromEntries(inst.unit_catalog.map((u) => [u.unit_type, u.available_units ?? 0]))
+    : {};
+  const pool: Record<string, number> = { ...(req.fleet_pool ?? declared) };
   const hasPool = Object.keys(pool).length > 0;
   const regionCap = new Map(inst.regions.map((r) => [r.region_id, r.max_units]));
 

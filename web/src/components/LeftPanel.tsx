@@ -31,7 +31,7 @@ export const DEFAULT_FORM: SolverForm = {
 
 interface Props {
   form: SolverForm;
-  setForm: (f: SolverForm) => void;
+  setForm: (f: SolverForm | ((f: SolverForm) => SolverForm)) => void;
   instance: Instance | null;
   instanceName: string;
   instanceSource: string;
@@ -113,6 +113,7 @@ export function LeftPanel(p: Props) {
           <div className={`inst-card ${instCheck && !instCheck.ok ? "bad" : ""}`}>
             <b>{p.instanceName}</b>
             <div className="kv"><span>Pequenas áreas a proteger</span><span>{p.instance.microzones.length.toLocaleString("pt-BR")}</span></div>
+            {p.instance.unit_catalog.some((u) => u.available_units != null) && <div className="kv"><span>Veículos disponíveis</span><span>{p.instance.unit_catalog.map((u) => `${(u.available_units ?? 0).toLocaleString("pt-BR")} ${unitTypeLabel(u.unit_type)}`).join(" · ")}</span></div>}
             <div className="kv"><span>Possíveis locais de patrulhamento</span><span>{p.instance.base_points.length.toLocaleString("pt-BR")}</span></div>
             <div className="kv"><span>Setores</span><span>{p.instance.regions.length.toLocaleString("pt-BR")}</span></div>
             <div className="kv"><span>Conexões de tempo de deslocamento</span><span>{p.instance.travel_pb_to_cell.length.toLocaleString("pt-BR")}</span></div>
@@ -139,7 +140,7 @@ export function LeftPanel(p: Props) {
         <div className="row"><label>Unidades disponíveis (máximo)</label>
           <input type="number" min={1} max={200} value={form.pMax}
             onChange={(e) => setForm({ ...form, pMax: Math.max(1, +e.target.value || 1) })} /></div>
-        <p className="help">Uma unidade é uma equipe ou viatura de patrulhamento, não um policial individual. O planejador pode sugerir menos unidades que esse limite.</p><details><summary>Configurações avançadas</summary><div className="row"><label>Semente de reprodutibilidade</label>
+        <p className="help">Uma unidade é uma equipe ou viatura de patrulhamento, não um policial individual. Por padrão, usa todos os veículos declarados no conjunto de dados. O planejador usa todos enquanto ainda aumentam a cobertura.</p><details><summary>Configurações avançadas</summary><div className="row"><label>Semente de reprodutibilidade</label>
           <input type="number" value={form.seed} onChange={(e) => setForm({ ...form, seed: +e.target.value || 0 })} /></div>
         <div className="row"><label>Tempo de busca (milissegundos)</label>
           <input type="number" min={1} value={form.budgetMs}
@@ -182,8 +183,12 @@ export function LeftPanel(p: Props) {
         <section className="results">
           <h2>3. O que seu plano significa</h2>
           {p.plan.meta.algo.includes("local") && <p className="demo-notice">Resultado da demonstração no navegador — útil para explorar a interface, mas não é uma recomendação operacional do solucionador Rust.</p>}
-          <div className="result-hero"><strong>{p.plan.recommended_p}</strong><span>unidades sugeridas para este turno</span></div>
-          <p className="help">{p.plan.recommendation_basis === "sla_target_met"
+          <div className="result-hero"><strong>{p.plan.recommended_p}</strong><span>{p.plan.recommendation_basis === "full_fleet_deployed" ? "unidades alocadas — toda a frota disponível" : p.plan.recommendation_basis === "coverage_saturated" ? "unidades alocadas — mais unidades não aumentariam a cobertura" : "unidades sugeridas para este turno"}</span></div>
+          <p className="help">{p.plan.recommendation_basis === "full_fleet_deployed"
+            ? `Todos os veículos disponíveis foram alocados, porque cada um ainda cobre demanda que ficaria descoberta. ${rec?.sla_met ? "Todas as metas de serviço são atendidas." : "Mesmo assim, nem todas as metas de serviço são atendidas."} Os ganhos começam a diminuir a partir de ${p.plan.elbow_p} unidades.`
+            : p.plan.recommendation_basis === "coverage_saturated"
+            ? "Alguns veículos não foram alocados: nenhum local restante aumentaria a cobertura, ou os limites por local e por setor e as regras de pareamento os impedem."
+            : p.plan.recommendation_basis === "sla_target_met"
             ? "Esta é a menor frota entre os planos testados que atende às metas de cobertura, tempo de resposta e setor."
             : "O planejador sugere parar aqui porque adicionar unidades gera ganhos menores de cobertura. Este plano não atende a todas as metas de serviço; isso não comprova que a alocação seja ótima."}</p>
           <div className="metric-card"><b>{rec?.pct_risk_covered.toFixed(1)}% de cobertura de risco modelada</b><p>Parcela da demanda ponderada do conjunto de dados coberta pelo modelo de resposta. Não representa a área territorial coberta nem uma previsão de crimes evitados.</p></div>

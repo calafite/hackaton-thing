@@ -62,7 +62,14 @@ function answer(q: string, inst: Instance | null, plan: PlanResponse | null): st
   }
   if (/(result|resultado|solution|solução|plan|plano|summary|resumo|recommend|recomend)/.test(s)) {
     if (!plan) return "Execute o planejador primeiro — depois explico o resultado.";
-    return `${planSummary(plan)} Critério: ${plan.recommendation_basis === "sla_target_met" ? "metas de serviço atingidas" : "ganhos marginais decrescentes"}. Cotovelo em p=${plan.elbow_p}.`;
+    const criterion = plan.recommendation_basis === "full_fleet_deployed"
+      ? "toda a frota disponível foi alocada"
+      : plan.recommendation_basis === "coverage_saturated"
+      ? "a cobertura foi saturada"
+      : plan.recommendation_basis === "sla_target_met"
+      ? "metas de serviço atingidas"
+      : "ganhos marginais decrescentes";
+    return `${planSummary(plan)} Critério: ${criterion}. Cotovelo em p=${plan.elbow_p}.`;
   }
   if (/(worst|floor|region|equity|pior|piso|setor|equidade)/.test(s)) {
     if (!plan) return "Execute o planejador primeiro.";

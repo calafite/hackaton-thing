@@ -140,7 +140,8 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
       "kappa": 1.0,
       "t_cutoff_min": 12.0,
       "allowed_zone_tiers": ["RegularUrban"],
-      "high_risk_min_paired": null
+      "high_risk_min_paired": null,
+      "available_units": 14
     },
     {
       "unit_type": "MotoPatrol",
@@ -227,6 +228,8 @@ All schemas live in `schemas/` (`instance.v1.schema.json`, `plan_request.v1.sche
   ]
 }
 ```
+*(Fleet size: each `unit_catalog[]` entry may carry `available_units` (integer $\ge 0$) — how many vehicles of that type exist for the shift. The ETL always emits it. `/plan` deploys every available vehicle (bounded by `p_max`, doctrine and site/region caps) while a placement still adds coverage; a request `fleet_pool` overrides the instance counts. Instances without the field fall back to `p_max` only, with a warning in `meta.warnings`.)*
+
 *(Optional time-of-day fields: `metadata.default_time_window` (`string | null`), top-level `time_windows` (`id`, `label`, `start_hour` $\in 0..23$, `end_hour` $\in 0..24$ with `start_hour > end_hour` wrapping across midnight, `day_type` $\in \{\text{"weekday"}, \text{"weekend"}, \text{"all"}\}$, `car_travel_multiplier > 0`, `moto_travel_multiplier > 0`), and `microzones[].by_time_window` (`Record<string, { weighted_crimes?, circulation_poi_norm?, zone_tier? }>`) are all optional in `schemas/instance.v1.schema.json`, preserving backwards compatibility with legacy single-shift instances. Every `default_time_window` and `by_time_window` key must reference a unique `time_windows[].id`; omitted override keys inherit the base microzone attribute.)*
 
 *(Optional demographic fields: `regions[].pop_density` ($\ge 0$), `regions[].pop_age_index` ($\in [0, 1]$), and `microzones[].pop_age_norm` ($\in [0, 1]$) are optional in `schemas/instance.v1.schema.json`. When age-risk data is supplied, `solver-core` computes $\widehat{\text{Demog}}_i = 0.65 \cdot \text{pop\_density\_norm}_i + 0.35 \cdot \widehat{\text{PopAge}}_i$ (default $(\alpha_{\text{dens}}, \alpha_{\text{age}}) = (0.65, 0.35)$) feeding into composite demand $D_i$, using `microzones[].pop_age_norm` or falling back to the parent region's `regions[].pop_age_index` when microzone `pop_age_norm` is omitted; when neither `pop_age_norm` nor `pop_age_index` is present, $\widehat{\text{Demog}}_i$ falls back cleanly to `pop_density_norm` ($\alpha_{\text{dens}} = 1.0, \alpha_{\text{age}} = 0.0$) per [02-spatial-and-demand-model.md](02-spatial-and-demand-model.md) §3.)*

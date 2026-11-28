@@ -29,7 +29,11 @@ export function planSummary(plan: PlanResponse): string {
   const composition = [...counts.entries()]
     .map(([type, count]) => `${count} ${unitTypeLabel(type)}`)
     .join(", ");
-  const recommendation = plan.recommendation_basis === "sla_target_met"
+  const recommendation = plan.recommendation_basis === "full_fleet_deployed"
+    ? "Frota completa alocada"
+    : plan.recommendation_basis === "coverage_saturated"
+    ? "Frota alocada até saturar a cobertura"
+    : plan.recommendation_basis === "sla_target_met"
     ? "Frota recomendada"
     : "Melhor frota encontrada";
 

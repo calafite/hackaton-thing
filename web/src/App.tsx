@@ -33,6 +33,8 @@ export default function App() {
 
   const loadInstance = useCallback((inst: Instance, name: string, source: string) => {
     setInstance(inst);
+    const fleet = inst.unit_catalog.reduce((n, u) => n + (u.available_units ?? 0), 0);
+    if (fleet > 0) setForm((f) => ({ ...f, pMax: fleet }));
     setInstName(name);
     setInstSource(source);
     setPlan(null);
