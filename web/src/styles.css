@@ -123,3 +123,5 @@ h3 { font-size: 14px; }
 :focus-visible { outline: 2px solid #8be8c6; outline-offset: 3px; }
 @media (max-width: 1050px) { .shell { grid-template-columns: 320px 1fr; height: auto; min-height: 100vh; } .center { min-height: 700px; } .panel.right { grid-column: 1 / -1; height: 480px; } }
 @media (max-width: 640px) { .shell { display: flex; flex-direction: column; } .panel { overflow-y: visible; } .center { min-height: 740px; } .panel.right { height: 520px; overflow: hidden; } }
+
+button.export { width: 100%; margin-top: 12px; padding: 9px; border: 1px solid #486586; border-radius: 8px; background: #213149; color: #dfedff; font-size: 13px; font-weight: 600; cursor: pointer; }
