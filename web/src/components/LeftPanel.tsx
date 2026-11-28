@@ -142,7 +142,7 @@ export function LeftPanel(p: Props) {
         {p.instance ? p.instance.unit_catalog.map((u) => (
           <div className="row" key={u.unit_type}>
             <label>{unitTypeLabel(u.unit_type)}</label>
-            <input type="number" min={0} max={999} placeholder="0" value={form.pool[u.unit_type] || ""}
+            <input type="number" min={0} max={99999} placeholder="0" value={form.pool[u.unit_type] || ""}
               onChange={(e) => setForm({ ...form, pool: { ...form.pool, [u.unit_type]: Math.max(0, Math.floor(+e.target.value || 0)) } })} />
           </div>
         )) : <p className="help">Escolha um conjunto de dados primeiro para definir quantos veículos de cada tipo estão disponíveis.</p>}
