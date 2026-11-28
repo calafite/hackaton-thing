@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://patrolopt/schemas/plan_request.v1.schema.json",
+  "title": "PlanRequest (schema v1)",
+  "description": "Request payload for POST /plan matching specs/06-engine-api-and-ui-presets.md §3.2",
+  "type": "object",
+  "required": ["schema", "p_max"],
+  "anyOf": [
+    { "required": ["instance_ref"] },
+    { "required": ["instance"] }
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "instance_ref": { "type": "string" },
+    "instance": { "$ref": "instance.v1.schema.json" },
+    "preset": {
+      "type": "string",
+      "enum": ["stable_low_move", "balanced", "max_response"]
+    },
+    "overrides": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    },
+    "p_max": { "type": "integer", "minimum": 1 },
+    "fleet_pool": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "sla": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "max_mean_response_min": { "type": "number", "minimum": 0 },
+        "elbow_min_marginal_gain_pct": { "type": "number", "minimum": 0 }
+      }
+    },
+    "solver": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "algo": { "type": "string" },
+        "seed": { "type": "integer" },
+        "budget_ms": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://patrolopt/schemas/rebalance_request.v1.schema.json",
+  "title": "RebalanceRequest (schema v1)",
+  "description": "Request payload for POST /rebalance matching specs/06-engine-api-and-ui-presets.md §3.3",
+  "type": "object",
+  "required": ["schema", "units"],
+  "anyOf": [
+    { "required": ["instance_ref"] },
+    { "required": ["instance"] }
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "instance_ref": { "type": "string" },
+    "instance": { "$ref": "instance.v1.schema.json" },
+    "preset": {
+      "type": "string",
+      "enum": ["stable_low_move", "balanced", "max_response"]
+    },
+    "units": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["unit_id", "unit_type", "state"],
+        "additionalProperties": false,
+        "properties": {
+          "unit_id": { "type": "string" },
+          "unit_type": { "type": "string" },
+          "state": { "type": "string" },
+          "incident_cell_id": { "type": "integer", "minimum": 0 },
+          "release_eta_min": { "type": "number", "minimum": 0 },
+          "prior_pb_id": { "type": "integer", "minimum": 0 },
+          "current_pb_id": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "overrides": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    },
+    "solver": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "seed": { "type": "integer" },
+        "budget_ms": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

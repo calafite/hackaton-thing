@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://patrolopt/schemas/rebalance_response.v1.schema.json",
+  "title": "RebalanceResponse (schema v1)",
+  "description": "Response payload for POST /rebalance matching specs/06-engine-api-and-ui-presets.md §3.3",
+  "type": "object",
+  "required": [
+    "schema",
+    "rebalance_triggered",
+    "trigger_reason",
+    "relocations",
+    "metrics",
+    "meta"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "rebalance_triggered": { "type": "boolean" },
+    "trigger_reason": { "type": "string" },
+    "relocations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "unit_id",
+          "unit_type",
+          "from_pb_id",
+          "to_pb_id",
+          "transit_minutes",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "unit_id": { "type": "string" },
+          "unit_type": { "type": "string" },
+          "from_pb_id": { "type": "integer", "minimum": 0 },
+          "to_pb_id": { "type": "integer", "minimum": 0 },
+          "transit_minutes": { "type": "number", "minimum": 0 },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "required": [
+        "pre_incident_coverage_pct",
+        "degraded_coverage_pct",
+        "post_rebalance_coverage_pct",
+        "hole_recovered_pct",
+        "units_moved",
+        "total_transit_minutes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "pre_incident_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "degraded_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "post_rebalance_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+        "hole_recovered_pct": { "type": "number", "minimum": 0 },
+        "units_moved": { "type": "integer", "minimum": 0 },
+        "total_transit_minutes": { "type": "number", "minimum": 0 }
+      }
+    },
+    "meta": {
+      "type": "object",
+      "required": ["seed", "elapsed_ms"],
+      "additionalProperties": true,
+      "properties": {
+        "seed": { "type": "integer" },
+        "elapsed_ms": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

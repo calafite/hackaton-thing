@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://patrolopt/schemas/plan_response.v1.schema.json",
+  "title": "PlanResponse (schema v1)",
+  "description": "Response payload for POST /plan matching specs/06-engine-api-and-ui-presets.md §3.2",
+  "type": "object",
+  "required": [
+    "schema",
+    "recommended_p",
+    "recommendation_basis",
+    "elbow_p",
+    "summary_banner",
+    "sizing_curve",
+    "recommended_allocation",
+    "meta"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "recommended_p": { "type": "integer", "minimum": 1 },
+    "recommendation_basis": { "type": "string" },
+    "elbow_p": { "type": "integer", "minimum": 1 },
+    "summary_banner": { "type": "string" },
+    "sizing_curve": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "p",
+          "pct_risk_covered",
+          "marginal_risk_gain_pct",
+          "mean_response_time_min",
+          "worst_region_coverage_pct",
+          "equity_floors_met",
+          "sla_met"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "p": { "type": "integer", "minimum": 1 },
+          "pct_risk_covered": { "type": "number", "minimum": 0, "maximum": 100 },
+          "marginal_risk_gain_pct": { "type": "number" },
+          "mean_response_time_min": { "type": "number", "minimum": 0 },
+          "worst_region_coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+          "equity_floors_met": { "type": "boolean" },
+          "sla_met": { "type": "boolean" }
+        }
+      }
+    },
+    "recommended_allocation": {
+      "type": "object",
+      "required": ["p", "assignments", "per_region"],
+      "additionalProperties": false,
+      "properties": {
+        "p": { "type": "integer", "minimum": 1 },
+        "assignments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["unit_id", "unit_type", "pb_id"],
+            "additionalProperties": false,
+            "properties": {
+              "unit_id": { "type": "string" },
+              "unit_type": { "type": "string" },
+              "pb_id": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "per_region": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["region_id", "coverage_pct", "floor_pct", "mean_response_min", "floor_met"],
+            "additionalProperties": false,
+            "properties": {
+              "region_id": { "type": "string" },
+              "coverage_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+              "floor_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+              "mean_response_min": { "type": "number", "minimum": 0 },
+              "floor_met": { "type": "boolean" }
+            }
+          }
+        }
+      }
+    },
+    "meta": {
+      "type": "object",
+      "required": ["algo", "seed", "elapsed_ms"],
+      "additionalProperties": true,
+      "properties": {
+        "algo": { "type": "string" },
+        "seed": { "type": "integer" },
+        "elapsed_ms": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}
