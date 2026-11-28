@@ -36,20 +36,23 @@ additions in `ARCHITECTURE.md` §8.
 ## Commands
 
 ```bash
-# Rust solver — run all before committing
-cargo fmt --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo run -p solver-api -- --port 8080
-cargo run -p solver-cli -- solve --instance data/processed/instance.json --algo ils --budget 60s --seed 1
+# One-time Python setup (no uv on this machine — plain venv + pip)
+python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+
+# Rust solver (workspace lives in solver/) — run all before committing
+cd solver && cargo fmt --check
+cd solver && cargo clippy --workspace --all-targets -- -D warnings
+cd solver && cargo test --workspace
+cd solver && cargo run -p solver-api -- --port 8080
+cd solver && cargo run -p solver-api -- solve --instance ../data/processed/instance.json --algo ils --budget 60s --seed 1
 
 # Python ETL — run all before committing
-uv run pytest -q etl/tests
-uv run ruff check etl
-uv run python -m etl.pipeline --region sao-paulo --out data/processed/instance.json
-uv run python -m etl.oracle --instance data/processed/instance.small.json   # MIP gap
+.venv/bin/pytest -q
+.venv/bin/ruff check etl tests-contract
+.venv/bin/python -m etl.pipeline --region sao-paulo --out data/processed/instance.json
+.venv/bin/python -m etl.oracle --instance data/processed/instance.small.json   # MIP gap
 
-# Frontend
+# Frontend (when web/ lands)
 npm --prefix web install && npm --prefix web run dev     # http://localhost:5173
 npm --prefix web run lint && npm --prefix web run build
 ```

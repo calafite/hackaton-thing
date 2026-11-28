@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["solver-core", "solver-api"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+solver-core = { path = "solver-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = { version = "0.9", features = ["small_rng"] }
+rand_chacha = "0.9"
+bitvec = "1"
+thiserror = "2"
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+clap = { version = "4", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

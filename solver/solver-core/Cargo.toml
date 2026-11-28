@@ -1,0 +1,13 @@
+[package]
+name = "solver-core"
+version.workspace = true
+edition.workspace = true
+description = "Pure model types, evaluators and metaheuristics for the equity-extended MCLP"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+rand_chacha.workspace = true
+bitvec.workspace = true
+thiserror.workspace = true
