@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://roubocop/schemas/instance.v1.schema.json",
-  "title": "RouboCop instance (schema v1)",
+  "$id": "https://yama/schemas/instance.v1.schema.json",
+  "title": "Yama instance (schema v1)",
   "description": "Instance artefact matching specs/06-engine-api-and-ui-presets.md §3.1",
   "type": "object",
   "required": [

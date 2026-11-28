@@ -32,7 +32,7 @@ When no time-window override is configured, `zone_tier[j, w]` and `allowed_unit_
 
 ## 2. MVP Unit Type Catalog (`UnitType`)
 
-In accordance with Guardrail 1 ([01-architecture-and-scope.md](01-architecture-and-scope.md)), RouboCop models **3 archetypal unit types**:
+In accordance with Guardrail 1 ([01-architecture-and-scope.md](01-architecture-and-scope.md)), Yama models **3 archetypal unit types**:
 
 | `UnitType` | Brazilian Equivalent | Rel. Cost $C_{\text{unit}}$ | Allowed Interior `ZoneTier`s | Min Pairing (`min_paired_units`) | Operational Profile |
 |---|---|---|---|---|---|
@@ -47,7 +47,7 @@ In accordance with Guardrail 1 ([01-architecture-and-scope.md](01-architecture-a
 
 ## 3. Perimeter Containment Doctrine (vs. Naive Interior Entry)
 
-Rather than leaving `HighArmedRisk` or `RestrictedRoad` microzones and macro-sectors completely unaddressed or recklessly sending a `StandardPatrol` car into an unsafe interior, RouboCop models **Perimeter Containment** alongside explicit interior exclusion:
+Rather than leaving `HighArmedRisk` or `RestrictedRoad` microzones and macro-sectors completely unaddressed or recklessly sending a `StandardPatrol` car into an unsafe interior, Yama models **Perimeter Containment** alongside explicit interior exclusion:
 
 ```mermaid
 flowchart TD
@@ -109,7 +109,7 @@ $$c_{r,w}(x) = \frac{\sum_{i \in r} D_{i,w} \cdot C_{i,w}(x)}{D_{r,w}}, \qquad D
 
 where regional attention weight $D_{r,w}$ aggregates historical window crime severity alongside regional demographic and contextual exposure (`pop_density` / `pop_density_norm`, Censo 2022 youth/elderly age-risk profile `pop_age_index` / `pop_age_norm`, time-active `circulation_poi_norm`, and `vulnerability_norm`; see [02-spatial-and-demand-model.md](02-spatial-and-demand-model.md) §3.3).
 
-To prevent the optimizer from emptying quieter residential districts to chase marginal gains in dense downtown hotspots—while keeping small fleet sizes ($P = 1 \dots 10$) mathematically feasible during fleet-sizing sweeps—RouboCop enforces equity at two levels:
+To prevent the optimizer from emptying quieter residential districts to chase marginal gains in dense downtown hotspots—while keeping small fleet sizes ($P = 1 \dots 10$) mathematically feasible during fleet-sizing sweeps—Yama enforces equity at two levels:
 
 ### 5.1 Search Objective Penalty (Soft Floor + Maximin)
 During heuristic optimization for any fixed $P$ in active `TimeWindow` $w$, total cost minimizes uncovered risk plus regional inequity over active-demand regions $R_{\text{active}}(w) = \{ r \in R : D_{r,w} > 0 \}$:

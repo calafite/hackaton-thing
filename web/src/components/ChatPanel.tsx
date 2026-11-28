@@ -13,7 +13,7 @@ interface Props {
 const WELCOME: Msg = {
   role: "bot",
   text:
-    "Hi — I'm the RouboCop assistant (work in progress: rule-based, no LLM yet).\n\n" +
+    "Hi — I'm the Yama assistant (work in progress: rule-based, no LLM yet).\n\n" +
     "I can:\n• explain any number in the solution\n" +
     "• summarise the loaded instance\n" +
     "• help convert your data to the instance contract — try \"convert my instance\" or paste a JSON file",

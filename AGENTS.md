@@ -4,7 +4,7 @@ Instructions for agents and contributors working on this repository.
 
 ## Project
 
-**RouboCop** (working name): an operational decision-support and optimisation
+**Yama** (working name): an operational decision-support and optimisation
 system that sizes, positions, and dynamically rebalances scarce security
 resources (`StandardPatrol` cars, `MotoPatrol` motorcycles, `TacticalUnit`
 teams) using historical crime statistics — primarily SSP-SP *boletins de

@@ -91,7 +91,7 @@ export function LeftPanel(p: Props) {
 
   return (
     <aside className="panel left">
-      <h1 className="app-title">RouboCop</h1>
+      <h1 className="app-title">Yama</h1>
       <p className="subtitle">Plan patrols. Understand the trade-offs.</p>
 
       <section>

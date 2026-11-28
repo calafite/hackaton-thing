@@ -1,6 +1,6 @@
-# RouboCop Technical Specifications
+# Yama Technical Specifications
 
-Living specification suite for **RouboCop** — an operational decision-support and optimization engine for police fleet sizing, doctrinal base-point positioning, and dynamic mid-shift coverage maintenance in **São Paulo (SSP-SP + OpenStreetMap)**.
+Living specification suite for **Yama** — an operational decision-support and optimization engine for police fleet sizing, doctrinal base-point positioning, and dynamic mid-shift coverage maintenance in **São Paulo (SSP-SP + OpenStreetMap)**.
 
 > [!NOTE]
 > These specifications define the greenfield target system prior to implementation. Top-level repository rules live in [AGENTS.md](../AGENTS.md) and the executive architectural summary lives in [ARCHITECTURE.md](../ARCHITECTURE.md). All optimization math and search heuristics execute strictly inside `solver-core` (Rust); Python (`etl/`) owns offline/batch data ingestion and the MILP gap oracle; React (`web/`) owns visualization and preset selection.
@@ -24,7 +24,7 @@ Living specification suite for **RouboCop** — an operational decision-support 
 
 To keep Rust types, Python ETL fields, TypeScript interfaces, and pitches to Brazilian hackathon judges aligned, all tiers use the English identifiers below mapped to standard São Paulo / Brazilian policing terminology:
 
-| Spec / Code Identifier | Domain Concept (PT-BR) | Definition in RouboCop |
+| Spec / Code Identifier | Domain Concept (PT-BR) | Definition in Yama |
 |---|---|---|
 | `DemandMicrozone` ($i \in I$) | *Microzona de Demanda* | H3 resolution-9 hexagon (~175 m edge) carrying composite risk demand $D_i$. |
 | `BasePoint` / `pb` ($j \in J$) | *Ponto-Base (PB) / Ponto de Estacionamento* | Real OSM street-network location where patrol units can legally and physically stand. |
