@@ -182,6 +182,7 @@ def main(argv: list[str] | None = None) -> None:
     inst = convert(hexes, z["T"], z["has_road"], time_factor=a.time_factor,
                    pb_max_units=a.pb_max_units, fleet_total=a.fleet_total)
     schema.validate(inst)
+    a.out.parent.mkdir(parents=True, exist_ok=True)
     a.out.write_text(json.dumps(inst, ensure_ascii=False))
     log.info("%s: %d microzonas, %d pontos-base, %d regiões, %d+%d tempos", a.out,
              len(inst["microzones"]), len(inst["base_points"]), len(inst["regions"]),
