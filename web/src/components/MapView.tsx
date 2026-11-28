@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { cellToBoundary } from "h3-js";
+import { cellToBoundary, isValidCell } from "h3-js";
 import type { Instance, PlanResponse } from "../types";
 import { cellCoverage } from "../localSolver";
 
@@ -43,7 +43,8 @@ function hexagonsGeojson(inst: Instance, cov: ReturnType<typeof cellCoverage> | 
   return {
     type: "FeatureCollection" as const,
     features: inst.microzones.flatMap((c, i) => {
-      if (!c.h3_index) return [];
+      // synthetic instances use placeholder indexes like "synthetic"; invalid cells would throw in cellToBoundary
+      if (!c.h3_index || !isValidCell(c.h3_index)) return [];
       const ring = cellToBoundary(c.h3_index).map(([lat, lng]) => [lng, lat] as [number, number]);
       ring.push(ring[0]);
       return [{
@@ -215,7 +216,11 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
           .addTo(map);
       };
       map.on("click", "cells", cellPopup);
-      map.on("click", "hexagons-fill", cellPopup);
+      map.on("click", "hexagons-fill", (e) => {
+        // circle markers render on top; when both layers are hit, let the marker's popup win
+        if (map.queryRenderedFeatures(e.point, { layers: ["cells"] }).length) return;
+        cellPopup(e);
+      });
       map.on("click", "pbs", (e) => {
         const p = e.features?.[0]?.properties;
         if (!p) return;
