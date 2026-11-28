@@ -6,7 +6,6 @@ enclave inputs it is handed.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
 
 import geopandas as gpd
 import h3
@@ -149,29 +148,38 @@ def add_perimeter_factors(
     return pb_to_cell
 
 
-def _regions_json(regions: gpd.GeoDataFrame | None, cells: pd.DataFrame) -> list[dict]:
-    if regions is None or regions.empty:
-        return [
-            {
-                "region_id": rid,
-                "name": rid,
-                "coverage_floor": config.REGION_COVERAGE_FLOOR,
-                "max_response_min": config.REGION_MAX_RESPONSE_MIN,
-                "max_units": None,
-            }
-            for rid in sorted(cells["region_id"].unique())
-        ]
-    keep = regions.set_index("region_id")
-    return [
-        {
+def _regions_json(
+    regions: gpd.GeoDataFrame | None, cells: pd.DataFrame, pbs: pd.DataFrame
+) -> list[dict]:
+    # No doctrine region cap exists; the schema requires a finite integer, so
+    # emit the tightest non-binding bound: the summed stacking capacity of the
+    # region's base points (1 when a region has no PBs to stack on).
+    pb_capacity = pbs.groupby("region_id")["max_units"].sum()
+    pop_density = {}
+    if (
+        regions is not None
+        and not regions.empty
+        and "population" in regions.columns
+        and not regions["population"].isna().all()
+    ):
+        density = regions["population"].fillna(0.0) / (
+            regions.geometry.to_crs("EPSG:3857").area / 1e6
+        ).clip(lower=1e-9)
+        pop_density = dict(zip(regions["region_id"], density, strict=True))
+    keep = regions.set_index("region_id") if regions is not None and not regions.empty else None
+    out = []
+    for rid in sorted(cells["region_id"].unique()):
+        region = {
             "region_id": rid,
-            "name": str(keep.loc[rid, "name"]) if rid in keep.index else rid,
+            "name": str(keep.loc[rid, "name"]) if keep is not None and rid in keep.index else rid,
             "coverage_floor": config.REGION_COVERAGE_FLOOR,
             "max_response_min": config.REGION_MAX_RESPONSE_MIN,
-            "max_units": None,
+            "max_units": int(max(pb_capacity.get(rid, 0), 1)),
         }
-        for rid in sorted(cells["region_id"].unique())
-    ]
+        if rid in pop_density:
+            region["pop_density"] = round(float(pop_density[rid]), 1)
+        out.append(region)
+    return out
 
 
 def assemble(
@@ -186,7 +194,7 @@ def assemble(
         "schema": 1,
         "metadata": meta,
         "unit_catalog": config.UNIT_CATALOG,
-        "regions": _regions_json(regions, cells),
+        "regions": _regions_json(regions, cells, pbs),
         "microzones": [
             {
                 "cell_id": int(r.cell_id),
@@ -206,7 +214,7 @@ def assemble(
             {
                 "pb_id": int(r.pb_id),
                 "external_id": r.external_id,
-                "name": r.name if isinstance(r.name, str) else None,
+                "name": r.name if isinstance(r.name, str) else str(r.external_id),
                 "lat": round(float(r.lat), 7),
                 "lon": round(float(r.lon), 7),
                 "region_id": r.region_id,
@@ -263,7 +271,6 @@ def downsample(instance: dict, max_cells: int = 200, max_pbs: int = 80) -> dict:
     out = dict(instance)
     out["metadata"] = dict(instance["metadata"])
     out["metadata"]["instance_id"] += "-small"
-    out["metadata"]["downsampled"] = True
     out["regions"] = [r for r in instance["regions"] if r["region_id"] in set(sub["region_id"])]
     out["microzones"] = sub.to_dict("records")
     out["base_points"] = keep_pb.to_dict("records")
@@ -273,15 +280,13 @@ def downsample(instance: dict, max_cells: int = 200, max_pbs: int = 80) -> dict:
     return out
 
 
-def base_metadata(instance_id: str, shift: str, routing: str, notes: list[str]) -> dict:
+def base_metadata(instance_id: str) -> dict:
+    # Schema-sanctioned fields only — the contract forbids additional
+    # metadata properties. Provenance (shift, routing, notes) is logged.
     return {
         "instance_id": instance_id,
         "region_name": "sao-paulo",
         "data_source": "ssp_sp+dadoscrimesp",
         "synthetic_fallback_used": False,
         "demand_epsilon_base": config.DEMAND_EPSILON_BASE,
-        "generated_at": datetime.now(UTC).isoformat(),
-        "shift": shift,
-        "routing": routing,
-        "notes": notes,
     }

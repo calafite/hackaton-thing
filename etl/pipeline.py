@@ -94,13 +94,10 @@ def run(args: argparse.Namespace) -> tuple[dict, dict | None]:
         pb_to_cell, pb_to_pb = osm.travel_times_haversine(pbs, cells)
     pb_to_cell = build.add_perimeter_factors(pb_to_cell, pbs, cells)
 
-    meta = build.base_metadata(
-        instance_id=f"sao-paulo-{args.shift}-shift-v1",
-        shift=args.shift,
-        routing=routing,
-        notes=notes,
-    )
-    meta["n_incidents"] = len(incidents)
+    log.info("provenance: shift=%s routing=%s n_incidents=%d", args.shift, routing, len(incidents))
+    for note in notes:
+        log.warning("instance note: %s", note)
+    meta = build.base_metadata(f"sao-paulo-{args.shift}-shift-v1")
     instance = build.assemble(cells, pbs, pb_to_cell, pb_to_pb, regions, meta)
     schema.validate(instance)
     return instance, build.downsample(instance)
