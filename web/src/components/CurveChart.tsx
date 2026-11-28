@@ -19,8 +19,8 @@ export function CurveChart({ curve, recommended, elbow }: Props) {
   const path = curve.map((c, i) => `${i ? "L" : "M"}${X(c.p).toFixed(1)},${Y(c.pct_risk_covered).toFixed(1)}`).join(" ");
   return (
     <svg viewBox={`0 0 ${W} ${H}`} className="curve">
-      <text x={2} y={PT + 6} className="ax">%cov</text>
-      <text x={W - 30} y={H - 6} className="ax">fleet p</text>
+      <text x={2} y={PT + 6} className="ax">% cob.</text>
+      <text x={W - 42} y={H - 6} className="ax">frota (p)</text>
       {[0, 50, 100].map((v) => (
         <g key={v}>
           <line x1={PL} y1={Y(v)} x2={W - PR} y2={Y(v)} className="grid" />
@@ -34,7 +34,7 @@ export function CurveChart({ curve, recommended, elbow }: Props) {
       {curve.map((c) => (
         <circle key={c.p} cx={X(c.p)} cy={Y(c.pct_risk_covered)} r={c.sla_met ? 2.6 : 1.6}
           className={c.sla_met ? "pt sla" : c.equity_floors_met ? "pt floor" : "pt"}>
-          <title>{`p=${c.p}: ${c.pct_risk_covered.toFixed(1)}% cov, ${c.mean_response_time_min.toFixed(1)}min, worst-region ${c.worst_region_coverage_pct.toFixed(0)}%`}</title>
+          <title>{`p=${c.p}: ${c.pct_risk_covered.toFixed(1)}% de cobertura, ${c.mean_response_time_min.toFixed(1)} min, pior região: ${c.worst_region_coverage_pct.toFixed(0)}%`}</title>
         </circle>
       ))}
     </svg>

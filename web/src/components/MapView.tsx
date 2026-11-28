@@ -4,6 +4,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { cellToBoundary, isValidCell } from "h3-js";
 import type { Instance, PlanResponse } from "../types";
 import { cellCoverage } from "../localSolver";
+import { unitTypeLabel, zoneTierLabel } from "../displayLabels";
 
 const TYPE_COLOR: Record<string, string> = {
   StandardPatrol: "#2f9e6e",
@@ -80,7 +81,7 @@ function pbsGeojson(inst: Instance, plan: PlanResponse | null) {
           zone_tier: pb.zone_tier,
           perimeter: pb.is_perimeter_access ? 1 : 0,
           assigned: types.length,
-          unit_types: types.join(", "),
+          unit_types: types.map(unitTypeLabel).join(", "),
           unit_color: types.length ? (TYPE_COLOR[types[0]] ?? "#888") : "#8a90a0",
         },
       };
@@ -212,7 +213,7 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         if (!p) return;
         new maplibregl.Popup({ closeButton: false })
           .setLngLat(e.lngLat)
-          .setHTML(`<b>cell ${p.cell_id}</b><br/>tier: ${p.zone_tier}<br/>weighted crimes: ${(+p.demand).toFixed(0)}<br/>coverage: ${(p.coverage * 100).toFixed(0)}%`)
+          .setHTML(`<b>Célula ${p.cell_id}</b><br/>Classificação: ${zoneTierLabel(String(p.zone_tier))}<br/>Ocorrências ponderadas: ${(+p.demand).toFixed(0)}<br/>Cobertura: ${(p.coverage * 100).toFixed(0)}%`)
           .addTo(map);
       };
       map.on("click", "cells", cellPopup);
@@ -226,7 +227,7 @@ export function MapView({ instance, plan, showRoutes, showCells, maxRoutes }: Pr
         if (!p) return;
         new maplibregl.Popup()
           .setLngLat(e.lngLat)
-          .setHTML(`<b>${p.name || `PB ${p.pb_id}`}</b><br/>tier: ${p.zone_tier}${p.perimeter ? " · perimeter" : ""}<br/>units: ${p.assigned ? p.unit_types : "—"}`)
+          .setHTML(`<b>${p.name || `PB ${p.pb_id}`}</b><br/>Classificação: ${zoneTierLabel(String(p.zone_tier))}${p.perimeter ? " · acesso pelo perímetro" : ""}<br/>Unidades: ${p.assigned ? p.unit_types : "—"}`)
           .addTo(map);
       });
       for (const l of ["cells", "pbs", "hexagons-fill"]) {

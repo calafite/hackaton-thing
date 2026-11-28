@@ -6,10 +6,10 @@ export const API_BASE: string =
 async function parseErr(res: Response): Promise<string> {
   try {
     const body = await res.json();
-    if (body?.error?.message) return `${res.status} ${body.error.message}`;
-    return `${res.status} ${JSON.stringify(body).slice(0, 300)}`;
+    if (body?.error?.message) return `Erro HTTP ${res.status}: ${body.error.message}`;
+    return `Erro HTTP ${res.status}: ${JSON.stringify(body).slice(0, 300)}`;
   } catch {
-    return `${res.status} ${res.statusText}`;
+    return `Erro HTTP ${res.status}`;
   }
 }
 

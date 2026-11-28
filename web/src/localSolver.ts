@@ -4,6 +4,7 @@
 // output accordingly. Mirrors specs/02 §4 and specs/04 §4.
 
 import type { Instance, PlanRequest, PlanResponse, SizingPoint, RegionStats } from "./types";
+import { unitTypeLabel } from "./displayLabels";
 
 const T_PEN = 15.0;
 
@@ -252,14 +253,14 @@ export function solveLocal(inst: Instance, req: PlanRequest): PlanResponse {
 
   const counts = new Map<string, number>();
   for (const [, type] of recSol) counts.set(type, (counts.get(type) ?? 0) + 1);
-  const typeBreakdown = [...counts.entries()].map(([t, n]) => `${n} ${t}`).join(", ");
+  const typeBreakdown = [...counts.entries()].map(([t, n]) => `${n} ${unitTypeLabel(t)}`).join(", ");
   const banner = slaPoint
-    ? `Recommended optimal fleet for this shift: ${recommended} units (${recSol.length} at Base Points` +
-      `${pBusy ? ` + ${pBusy} pre-committed busy` : ""}; covers ${recMetrics?.pct_risk_covered.toFixed(1)}% of weighted risk ` +
-      `at ${recMetrics?.mean_response_time_min.toFixed(1)} min mean response; mix: ${typeBreakdown}).`
-    : `SLA unreachable within p_max=${req.p_max}: best-effort fleet ${recommended} units covers ` +
-      `${recMetrics?.pct_risk_covered.toFixed(1)}% of weighted risk at ${recMetrics?.mean_response_time_min.toFixed(1)} min ` +
-      `(recommendation by diminishing-returns elbow; mix: ${typeBreakdown}).`;
+    ? `Frota ideal recomendada para este turno: ${recommended} unidades (${recSol.length} em Pontos-Base` +
+      `${pBusy ? ` + ${pBusy} já comprometidas` : ""}; cobre ${recMetrics?.pct_risk_covered.toFixed(1)}% do risco ponderado ` +
+      `com tempo médio de resposta de ${recMetrics?.mean_response_time_min.toFixed(1)} min; composição: ${typeBreakdown}).`
+    : `Não foi possível atingir o SLA com p_max=${req.p_max}: a melhor frota encontrada, com ${recommended} unidades, cobre ` +
+      `${recMetrics?.pct_risk_covered.toFixed(1)}% do risco ponderado, com tempo médio de resposta de ${recMetrics?.mean_response_time_min.toFixed(1)} min ` +
+      `(recomendação pelo cotovelo de ganhos decrescentes; composição: ${typeBreakdown}).`;
 
   const assignments = recSol.map(([j, type], i) => ({
     unit_id: `U-${String(i + 1).padStart(3, "0")}`,
@@ -275,7 +276,7 @@ export function solveLocal(inst: Instance, req: PlanRequest): PlanResponse {
     summary_banner: banner,
     sizing_curve: sizing.map(({ regionCov: _r, respByRegion: _x, ...s }) => s),
     recommended_allocation: { p: recommended, assignments, per_region: perRegion },
-    meta: { algo: "local_greedy (browser dev solver)", seed: req.solver?.seed ?? 1, elapsed_ms: Math.round(performance.now() - t0) },
+    meta: { algo: "local_greedy (demonstração local no navegador)", seed: req.solver?.seed ?? 1, elapsed_ms: Math.round(performance.now() - t0) },
   } as PlanResponse;
 }
 
