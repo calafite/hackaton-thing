@@ -11,9 +11,10 @@ Mapeamento:
 - região = distrito municipal (GeoSampa);
 - ponto-base = centroide de cada hexágono com pode_posicionar e via próxima;
 - tempos = matriz OSM (velocidade máxima da via, sem trânsito) x --time-factor.
-Todas as células saem como RegularUrban: `perigosa` é concentração de crime,
-não a camada de risco armado da doutrina. circulation_poi_norm e
-vulnerability_norm ficam em 0 (sem fonte no dataset).
+HighArmedRisk segue o critério de etl.build/etl.sources.osm: centroide dentro
+de um enclave de etl.config ou parcela de BOs em favela/local clandestino
+(n_favela); `perigosa` é concentração de crime e não entra nisso.
+circulation_poi_norm e vulnerability_norm ficam em 0 (sem fonte no dataset).
 """
 
 from __future__ import annotations
@@ -25,10 +26,12 @@ import re
 import unicodedata
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
 import pandas as pd
 
 from etl import build, config, schema
+from etl.sources import osm
 
 log = logging.getLogger(__name__)
 
@@ -50,11 +53,20 @@ def _fleet(total: int | None) -> dict[str, int] | None:
     return counts
 
 
+def _high_armed_risk(hexes: pd.DataFrame) -> np.ndarray:
+    pts = gpd.GeoSeries(gpd.points_from_xy(hexes["lon"], hexes["lat"]), crs="EPSG:4326")
+    in_enclave = pts.within(osm._enclave_polys().union_all()).to_numpy()
+    favela = (hexes["n_favela"] >= config.FAVELA_MIN_INCIDENTS) & (
+        hexes["n_favela"] / hexes["n_ocorrencias"].clip(lower=1) >= config.FAVELA_MIN_SHARE)
+    return in_enclave | favela.to_numpy()
+
+
 def convert(hexes: pd.DataFrame, t: np.ndarray, has_road: np.ndarray, *, time_factor: float,
             pb_max_units: int, fleet_total: int | None) -> dict:
     hexes = hexes.reset_index(drop=True)
     hexes["distrito"] = hexes["distrito"].fillna(NO_REGION)
     hexes["region_id"] = hexes["distrito"].map(_slug)
+    hexes["zone_tier"] = np.where(_high_armed_risk(hexes), "HighArmedRisk", "RegularUrban")
     is_cell = has_road & ((hexes["peso_severidade"] > 0) | (hexes["populacao"] > 0)).to_numpy()
     is_pb = has_road & hexes["pode_posicionar"].to_numpy(bool)
     lost = hexes.loc[~is_cell, ["n_ocorrencias", "populacao"]].sum()
@@ -64,6 +76,12 @@ def convert(hexes: pd.DataFrame, t: np.ndarray, has_road: np.ndarray, *, time_fa
     cells = hexes[is_cell].sort_values("peso_severidade", ascending=False)
     cell_rows, pb_rows = cells.index.to_numpy(), np.flatnonzero(is_pb)
     pop_norm = build.winsorized_norm(cells["pop_densidade_km2"])
+    # PB doctrine fields (tier, perimeter throat, tactical pairing) as in etl.pipeline.
+    pbs = osm._classify_pbs(hexes.iloc[pb_rows].reset_index(drop=True))
+    pbs["max_units"] = pbs["max_units"].clip(lower=pb_max_units)
+    log.info("HighArmedRisk: %d microzonas, %d pontos-base (%d de perímetro)",
+             int((cells["zone_tier"] == "HighArmedRisk").sum()),
+             int((pbs["zone_tier"] == "HighArmedRisk").sum()), int(pbs["is_perimeter_access"].sum()))
     microzones = [
         {
             "cell_id": k,
@@ -71,7 +89,7 @@ def convert(hexes: pd.DataFrame, t: np.ndarray, has_road: np.ndarray, *, time_fa
             "lat": round(float(r.lat), 7),
             "lon": round(float(r.lon), 7),
             "region_id": r.region_id,
-            "zone_tier": "RegularUrban",
+            "zone_tier": r.zone_tier,
             "weighted_crimes": round(float(r.peso_severidade), 3),
             "pop_density_norm": round(float(pop_norm.loc[r.Index]), 4),
             "circulation_poi_norm": 0.0,
@@ -90,14 +108,16 @@ def convert(hexes: pd.DataFrame, t: np.ndarray, has_road: np.ndarray, *, time_fa
             "lat": round(float(r.lat), 7),
             "lon": round(float(r.lon), 7),
             "region_id": r.region_id,
-            "zone_tier": "RegularUrban",
-            "is_perimeter_access": False,
-            "allowed_unit_types": [u["unit_type"] for u in config.UNIT_CATALOG],
-            "min_paired_units": 1,
-            "max_units": pb_max_units,
+            "zone_tier": r.zone_tier,
+            "is_perimeter_access": bool(r.is_perimeter_access),
+            "allowed_unit_types": list(r.allowed_unit_types),
+            "min_paired_units": int(r.min_paired_units),
+            "max_units": int(r.max_units),
         }
-        for k, r in enumerate(hexes.iloc[pb_rows].itertuples())
+        for k, r in enumerate(pbs.itertuples())
     ]
+    har_cells = np.flatnonzero((cells["zone_tier"] == "HighArmedRisk").to_numpy())
+    perim_pbs = np.flatnonzero(pbs["is_perimeter_access"].to_numpy())
 
     def minutes(a: np.ndarray) -> tuple[list[float], list[float]]:
         return (np.round(a, 2).tolist(), np.round(a * config.MOTO_TIME_FACTOR, 2).tolist())
@@ -106,10 +126,11 @@ def convert(hexes: pd.DataFrame, t: np.ndarray, has_road: np.ndarray, *, time_fa
     sub = t[np.ix_(pb_rows, cell_rows)]
     pi, ci = np.nonzero(sub <= config.TRAVEL_CUTOFF_MIN)
     car, moto = minutes(sub[pi, ci])
+    gamma = np.where(np.isin(pi, perim_pbs) & np.isin(ci, har_cells), config.GAMMA_PERIMETER, 1.0)
     pb_to_cell = [
         {"pb_id": int(p), "cell_id": int(c), "car_minutes": a, "moto_minutes": m,
-         "perimeter_factor": 1.0}
-        for p, c, a, m in zip(pi, ci, car, moto, strict=True)
+         "perimeter_factor": float(g)}
+        for p, c, a, m, g in zip(pi, ci, car, moto, gamma, strict=True)
     ]
     pp = t[np.ix_(pb_rows, pb_rows)].copy()
     np.fill_diagonal(pp, np.inf)
@@ -131,7 +152,7 @@ def convert(hexes: pd.DataFrame, t: np.ndarray, has_road: np.ndarray, *, time_fa
     by_region = hexes.groupby("region_id")
     density = by_region["populacao"].sum() / by_region["area_km2"].sum()
     names = by_region["distrito"].first()
-    capacity = hexes.iloc[pb_rows].groupby("region_id").size() * pb_max_units
+    capacity = pbs.groupby("region_id")["max_units"].sum()
     regions = [
         {
             "region_id": rid,
