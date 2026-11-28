@@ -7,7 +7,7 @@ Traditional MCLP solvers require commanders to guess a fixed fleet size $P$ ahea
 1. **Sizing ($P^*$)**: *Given a target shift's expected demand surface and road-congestion regime, how many patrol units do we actually need on the street before additional cars hit diminishing returns—or what minimum fleet is required to meet our response SLA and district equity floors?*
 2. **Positioning ($x^*$)**: *Exactly which Base Points (*Pontos-Base*) should each unit occupy at shift roll-call?*
 
-Because PatrolOpt materializes the active shift window into a scalar `ResolvedProblem` in `< 1 ms` and eliminates multi-scenario matrices in favor of $O(|\mathcal{N}(j)|)$ scalar evaluations in Rust, `solver-core` solves the entire fleet-sizing frontier $P = \max(1, P_{\text{busy}}) \dots P_{\max}$ in **under $100\text{ ms}$** and combines two complementary sizing methodologies.
+Because RouboCop materializes the active shift window into a scalar `ResolvedProblem` in `< 1 ms` and eliminates multi-scenario matrices in favor of $O(|\mathcal{N}(j)|)$ scalar evaluations in Rust, `solver-core` solves the entire fleet-sizing frontier $P = \max(1, P_{\text{busy}}) \dots P_{\max}$ in **under $100\text{ ms}$** and combines two complementary sizing methodologies.
 
 ---
 

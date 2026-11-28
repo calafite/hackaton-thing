@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://patrolopt/schemas/plan_request.v1.schema.json",
+  "$id": "https://roubocop/schemas/plan_request.v1.schema.json",
   "title": "PlanRequest (schema v1)",
   "description": "Request payload for POST /plan matching specs/06-engine-api-and-ui-presets.md §3.2",
   "type": "object",

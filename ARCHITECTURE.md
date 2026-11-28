@@ -1,6 +1,6 @@
 # ARCHITECTURE.md
 
-Design document for **PatrolOpt**, the security-resource sizing, placement, and
+Design document for **RouboCop**, the security-resource sizing, placement, and
 dynamic redeployment optimiser. Audience: contributors and hackathon judges who
 want the mathematical model, the operational doctrine, the algorithm choices,
 and why they were made. Companion to [AGENTS.md](AGENTS.md) (workflow and
@@ -14,7 +14,7 @@ counts stacks patrol cars on extreme statistical outliers and dispatches
 isolated standard patrol cars into narrow alleys (*vielas*) or high-risk armed
 enclaves.
 
-PatrolOpt resolves this by strictly decoupling **Risk Demand** (where incidents
+RouboCop resolves this by strictly decoupling **Risk Demand** (where incidents
 and social exposure exist) from **Operational Feasibility & Doctrine** (where
 and how each unit class can safely operate), conditioned on an active operational
 **Time-of-Day / Shift Window (`TimeWindow` $w$)** across two operational modes:
@@ -76,7 +76,7 @@ and how each unit class can safely operate), conditioned on an active operationa
 
 ### Probabilistic saturation coverage & doctrine
 
-Unlike binary step-radius MCLP, PatrolOpt models diminishing marginal returns
+Unlike binary step-radius MCLP, RouboCop models diminishing marginal returns
 naturally via probabilistic coverage effectiveness $p_{ij, t} \in [0, 1]$ for
 unit type $t$ stationed at Base Point $j$ covering microzone $i$ (analogous to
 Daskin's 1983 MEXCLP, generalized to heterogeneous road travel times):
@@ -113,7 +113,7 @@ the region's combined historical crime severity, demographic exposure
 (`pop_density` / `pop_density_norm`, `pop_age_index` / `pop_age_norm`), POI
 activity, and socio-territorial vulnerability. Enforcing hard per-region floors inside local search renders
 small-$P$ states ($P = 1 \dots 10$) infeasible during fleet-sizing sweeps.
-PatrolOpt therefore combines:
+RouboCop therefore combines:
 
 1. **Soft floor + maximin penalties inside the search objective**:
    $$\text{EquityPenalty}(x) = -\lambda_1 \min_{r \in R} c_r(x) + \lambda_2 \sum_{r \in R} \max(0, f_r - c_r(x)) \cdot D_r$$
@@ -149,7 +149,7 @@ resolved deterministically per active `TimeWindow` into a flat
 During an active shift, each unit $u$ is either `Available(current_pb)`
 (generating preventive coverage) or `BusyOnIncident(incident_zone, release_eta)`
 (locked on a call, contributing zero preventive coverage). When units leave
-Zone A for an incident in Zone B, PatrolOpt repairs the resulting coverage hole
+Zone A for an incident in Zone B, RouboCop repairs the resulting coverage hole
 while preventing citywide "ping-pong" cascades via movement hysteresis:
 
 $$\min_{x} \; \text{UncoveredRisk}(x) + \text{EquityPenalty}(x) + \lambda_{\text{dist}} \sum_{u \in U_{\text{avail}}} t_{\text{pb}}(x_u^{\text{curr}}, x_u) + \lambda_{\text{switch}} \sum_{u \in U_{\text{avail}}} \mathbb{I}(x_u \neq x_u^{\text{curr}})$$

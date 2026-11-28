@@ -4,7 +4,7 @@
 
 A classic flaw in grid-based location models is forcing patrol units to stand at grid-cell centroids. In São Paulo, an H3 hexagon centroid frequently lands inside the Pinheiros River, on an impassable hillside roof cluster, inside a closed park, or mid-span on a limited-access expressway (*Marginal*).
 
-PatrolOpt strictly separates **where demand is measured ($I$)** from **where units may stand ($J$)**:
+RouboCop strictly separates **where demand is measured ($I$)** from **where units may stand ($J$)**:
 
 ### 1.1 Demand Microzones ($I$)
 - **Geometry**: Uber **H3 hexagonal grid at resolution 9** (~174 m average edge length, ~0.105 km² cell area).
@@ -35,7 +35,7 @@ Microzones $I$ partition into macro-regions $r \in R$ (SSP-SP *Delegacia* distri
 - **Sector doctrine & equity parameters**: Macro-polygon/sector restriction overlays resolved onto interior microzones and Base Points during ETL (`zone_tier`), plus `coverage_floor` ($f_r$ / $f_{r,w}$), `max_response_min` ($T_r^{\max}$ / $T_{r,w}^{\max}$), and `max_units`.
 
 ### 1.4 Operational Time Windows (`TimeWindow` $w$)
-Urban crime patterns, pedestrian/commercial circulation, and road congestion shift sharply across the 24-hour cycle and between weekdays and weekends. PatrolOpt parameterizes both demand and network travel times by an operational **time window** $w = (\text{id}, \text{start\_hour}, \text{end\_hour}, \text{day\_type}) \in \mathcal{W}$ evaluated in local São Paulo time (`America/Sao_Paulo`):
+Urban crime patterns, pedestrian/commercial circulation, and road congestion shift sharply across the 24-hour cycle and between weekdays and weekends. RouboCop parameterizes both demand and network travel times by an operational **time window** $w = (\text{id}, \text{start\_hour}, \text{end\_hour}, \text{day\_type}) \in \mathcal{W}$ evaluated in local São Paulo time (`America/Sao_Paulo`):
 
 - **Shift / Time-of-Day Slices (`start_hour`–`end_hour`)**: Configurable local-time intervals (supporting midnight wrap-around when `end_hour <= start_hour`, e.g., `22:00–06:00`). Canonical 6-hour operational slices are:
   - `morning_06_12` (`06:00–12:00`): Morning commuter surge, school arrivals, daytime business opening.
@@ -44,7 +44,7 @@ Urban crime patterns, pedestrian/commercial circulation, and road congestion shi
   - `late_night_00_06` (`00:00–06:00`): Free-flow road network, late nightlife/corridor dispersal, and residential overnight exposure.
   - *(Alternative operational shifts—such as an explicit `evening_peak` `18:00–22:00` + `late_night` `22:00–06:00` split, 12-hour `daytime` / `night` rosters, or `all_day` `00:00–24:00`—use the exact same parameterization.)*
 - **Weekday / Weekend Filter (`day_type`, optional)**: `all` (default, 7-day average), `weekday` (Monday–Friday), or `weekend` (Saturday–Sunday and statutory holidays), separating commuter/school activity from weekend leisure, nightlife, and commercial surges.
-- **Pre-Search Window Resolution (`TimeWindow` $\to$ `ResolvedProblem`)**: Consistent with Guardrail 2 and the $O(|\mathcal{N}(j)|)$ scalar evaluator in [01-architecture-and-scope.md](01-architecture-and-scope.md) §2.1, PatrolOpt does **not** solve across a multi-scenario `(K, |I|)` matrix inside the search loop. An `instance.json` (`"schema": 1`) artefact may either carry flat single-window values or bundle pre-sliced `time_windows` (plus `metadata.default_time_window`, per-microzone `by_time_window[w]` overrides, and per-edge `congestion_by_window[w]` factors). Prior to search, `solver-core` resolves the single requested `time_window` (or `hour_of_day` mapped to its enclosing window, defaulting to `metadata.default_time_window`) into a flat, immutable `ResolvedProblem`, keeping `/plan` and `/rebalance` strictly scalar and sub-millisecond per move.
+- **Pre-Search Window Resolution (`TimeWindow` $\to$ `ResolvedProblem`)**: Consistent with Guardrail 2 and the $O(|\mathcal{N}(j)|)$ scalar evaluator in [01-architecture-and-scope.md](01-architecture-and-scope.md) §2.1, RouboCop does **not** solve across a multi-scenario `(K, |I|)` matrix inside the search loop. An `instance.json` (`"schema": 1`) artefact may either carry flat single-window values or bundle pre-sliced `time_windows` (plus `metadata.default_time_window`, per-microzone `by_time_window[w]` overrides, and per-edge `congestion_by_window[w]` factors). Prior to search, `solver-core` resolves the single requested `time_window` (or `hour_of_day` mapped to its enclosing window, defaulting to `metadata.default_time_window`) into a flat, immutable `ResolvedProblem`, keeping `/plan` and `/rebalance` strictly scalar and sub-millisecond per move.
 
 ---
 
