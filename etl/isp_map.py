@@ -5,7 +5,7 @@ Downloads are cached under data/raw/isp_rj/. Outputs:
 - data/processed/isp_cisp.geojson   CISP polygons + 12-month metrics
 - data/processed/isp_upp.geojson    UPP (pacification unit) boundaries
 - data/processed/isp_centroids.geojson  CISP centroids + officers-killed metric
-- maps/isp-crime-police.html        self-contained MapLibre GL map (data inline)
+- maps/isp-crime-police.html        self-contained MapLibre GL map (compressed topological payload)
 
 Metrics aggregate the last 12 months at ISP consolidation phase 3 (definitive);
 phase-2 rows are still under review. Missing indicator cells are treated as 0
@@ -15,15 +15,22 @@ phase-2 rows are still under review. Missing indicator cells are treated as 0
 from __future__ import annotations
 
 import argparse
+import base64
+import gzip
 import json
 import logging
+import math
+from collections import defaultdict
 from pathlib import Path
+from typing import Any
 from urllib.request import urlretrieve
 
-import geopandas as gpd
 import pandas as pd
 
 log = logging.getLogger(__name__)
+
+COORD_SCALE = 100_000
+B64_WRAP = 160
 
 BASE = "https://www.ispdados.rj.gov.br/Arquivos/"
 RAW = Path("data/raw/isp_rj")
@@ -123,6 +130,8 @@ def percentile_gap(crime: pd.Series, activity: pd.Series) -> pd.Series:
 
 
 def build_geojson() -> tuple[dict, dict, dict, list[str]]:
+    import geopandas as gpd
+
     for name in FILES.values():
         fetch(name)
     extract(RAW / FILES["cisp_shp"], RAW / "cisp_shp")
@@ -203,8 +212,147 @@ def build_geojson() -> tuple[dict, dict, dict, list[str]]:
     return out
 
 
-MAP_CSS_JS = """
-<!DOCTYPE html>
+def _quantize_ring(ring: list[list[float]]) -> list[tuple[int, int]]:
+    q = [(round(x * COORD_SCALE), round(y * COORD_SCALE)) for x, y in ring]
+    if not q:
+        return q
+    if q[0] != q[-1]:
+        q.append(q[0])
+    dedup = [q[0]]
+    for pt in q[1:]:
+        if pt != dedup[-1]:
+            dedup.append(pt)
+    if len(dedup) >= 2 and dedup[0] != dedup[-1]:
+        dedup.append(dedup[0])
+    # Keep raw quantized ring for sub-meter slivers so every LinearRing stays >= 4 vertices.
+    return q if len(dedup) < 4 else dedup
+
+
+def _iter_fc_rings(fc: dict) -> list[list[tuple[int, int]]]:
+    rings: list[list[tuple[int, int]]] = []
+    for feat in fc["features"]:
+        geom = feat["geometry"]
+        polys = [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+        for poly in polys:
+            for ring in poly:
+                rings.append(_quantize_ring(ring))
+    return rings
+
+
+def _delta_encode_arc(pts: list[tuple[int, int]]) -> list[int]:
+    out: list[int] = []
+    px = py = 0
+    for x, y in pts:
+        out.append(x - px)
+        out.append(y - py)
+        px, py = x, y
+    return out
+
+
+def _encode_topology(fcs: list[dict]) -> tuple[list[list[int]], list[list]]:
+    neighbors: dict[tuple[int, int], set[tuple[int, int]]] = defaultdict(set)
+    for pts in [r for fc in fcs for r in _iter_fc_rings(fc)]:
+        n = len(pts) - 1
+        for i in range(n):
+            neighbors[pts[i]].add(pts[(i + 1) % n])
+            neighbors[pts[i]].add(pts[(i - 1) % n])
+    junctions = {pt for pt, nbrs in neighbors.items() if len(nbrs) != 2}
+
+    arcs: list[list[tuple[int, int]]] = []
+    arc_map: dict[tuple[tuple[int, int], ...], int] = {}
+
+    def intern_arc(seg: list[tuple[int, int]]) -> int:
+        fwd = tuple(seg)
+        if fwd in arc_map:
+            return arc_map[fwd]
+        rev = tuple(reversed(seg))
+        if rev in arc_map:
+            return ~arc_map[rev]
+        idx = len(arcs)
+        arcs.append(seg)
+        arc_map[fwd] = idx
+        return idx
+
+    def encode_ring(ring: list[list[float]]) -> list[int]:
+        pts = _quantize_ring(ring)
+        n = len(pts) - 1
+        j_idx = [i for i in range(n) if pts[i] in junctions]
+        if not j_idx:
+            # Canonical min-vertex rotation so identical isolated loops deduplicate.
+            ring_pts = pts[:-1]
+            min_pt = min(ring_pts)
+            best = min(ring_pts[i:] + ring_pts[:i] for i, p in enumerate(ring_pts) if p == min_pt)
+            return [intern_arc(best + [best[0]])]
+        j0 = j_idx[0]
+        rot = pts[j0:n] + pts[:j0] + [pts[j0]]
+        rot_j = [i for i in range(1, n) if rot[i] in junctions] + [n]
+        refs: list[int] = []
+        start = 0
+        for end in rot_j:
+            refs.append(intern_arc(rot[start : end + 1]))
+            start = end
+        return refs
+
+    encoded_geoms: list[list] = []
+    for fc in fcs:
+        layer_geoms: list[list] = []
+        for feat in fc["features"]:
+            geom = feat["geometry"]
+            if geom["type"] == "Polygon":
+                layer_geoms.append([0, [[encode_ring(r) for r in geom["coordinates"]]]])
+            elif geom["type"] == "MultiPolygon":
+                layer_geoms.append(
+                    [1, [[encode_ring(r) for r in poly] for poly in geom["coordinates"]]]
+                )
+            else:
+                raise ValueError(f"Unsupported geometry type: {geom['type']}")
+        encoded_geoms.append(layer_geoms)
+
+    return [_delta_encode_arc(a) for a in arcs], encoded_geoms
+
+
+def _clean_val(val: Any) -> Any:
+    if isinstance(val, float):
+        if not math.isfinite(val):
+            return None
+        if val.is_integer():
+            return int(val)
+    return val
+
+
+def _encode_table(features: list[dict]) -> dict[str, list]:
+    cols = list(dict.fromkeys(k for feat in features for k in feat.get("properties", {})))
+    rows = [[_clean_val(feat.get("properties", {}).get(c)) for c in cols] for feat in features]
+    return {"cols": cols, "rows": rows}
+
+
+def encode_map_payload(cisp: dict, upp: dict, centroids: dict, window: list[str]) -> str:
+    """Encode GeoJSON layers into a wrapped base64(gzip) topological+columnar payload."""
+    arcs, (cisp_geoms, upp_geoms) = _encode_topology([cisp, upp])
+    cent = [
+        [
+            round(coords[0] * COORD_SCALE),
+            round(coords[1] * COORD_SCALE),
+            _clean_val(feat.get("properties", {}).get("policiais_mortos", 0)),
+        ]
+        for feat in centroids["features"]
+        for coords in [feat["geometry"]["coordinates"]]
+    ]
+    payload = {
+        "scale": COORD_SCALE,
+        "window": window,
+        "arcs": arcs,
+        "cisp": {"tbl": _encode_table(cisp["features"]), "geoms": cisp_geoms},
+        "upp": {"tbl": _encode_table(upp["features"]), "geoms": upp_geoms},
+        "cent": cent,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    gz = gzip.compress(raw, compresslevel=9, mtime=0)
+    b64 = base64.b64encode(gz).decode("ascii")
+    return "\n".join(b64[i : i + B64_WRAP] for i in range(0, len(b64), B64_WRAP))
+
+
+MAP_CSS_JS = r"""<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
@@ -252,16 +400,19 @@ MAP_CSS_JS = """
   <select id="metric"></select>
   <div class="chk"><input type="checkbox" id="perkm2"><span>per km² (density)</span></div>
   <div class="chk"><input type="checkbox" id="upp" checked><span>UPP pacification areas</span></div>
-  <div class="chk"><input type="checkbox" id="deaths" checked><span>Officers killed in service</span></div>
+  <div class="chk">
+    <input type="checkbox" id="deaths" checked><span>Officers killed in service</span>
+  </div>
   <div id="legend"></div>
-  <div id="note"></div>
+  <div id="note">Loading map data…</div>
 </div>
+<script id="isp-data" type="application/gzip+base64">
+__ISP_DATA__
+</script>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script>
-const CISP = __CISP_GEOJSON__;
-const UPP = __UPP_GEOJSON__;
-const CENTROIDS = __CENTROIDS_GEOJSON__;
-const WINDOW = __WINDOW__;
+let CISP = null, UPP = null, CENTROIDS = null, WINDOW = [];
+let ready = false;
 
 const CRIME_METRICS = {
   crime_total: 'Crime index (lethal violence + robberies + thefts)',
@@ -286,9 +437,71 @@ const LABELS = {
   recuperacao_veiculos:'Vehicles recovered', policiais_mortos:'Officers killed',
   policing_gap:'Policing gap', crime_km2:'Crime/km²', activity_km2:'Activity/km²',
 };
-const ORDER = ['crime_total','letalidade_violenta','total_roubos','total_furtos','registro_ocorrencias',
+const ORDER = [
+  'crime_total','letalidade_violenta','total_roubos','total_furtos','registro_ocorrencias',
   'activity_total','apf','aaapai','apreensao_drogas','arma_fogo_total','hom_por_interv_policial',
-  'recuperacao_veiculos','policiais_mortos','policing_gap'];
+  'recuperacao_veiculos','policiais_mortos','policing_gap',
+];
+
+async function decodePayload() {
+  const el = document.getElementById('isp-data');
+  const b64 = el.textContent.replace(/\s+/g, '');
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const data = await new Response(stream).json();
+  const scale = data.scale;
+  const arcs = data.arcs.map(arr => {
+    const pts = [];
+    let x = 0, y = 0;
+    for (let i = 0; i < arr.length; i += 2) {
+      x += arr[i];
+      y += arr[i + 1];
+      pts.push([x / scale, y / scale]);
+    }
+    return pts;
+  });
+  const buildRing = refs => {
+    const ring = [];
+    for (const ref of refs) {
+      const pts = ref >= 0 ? arcs[ref] : arcs[~ref].slice().reverse();
+      if (!ring.length) ring.push(...pts);
+      else ring.push(...pts.slice(1));
+    }
+    return ring;
+  };
+  const buildLayer = layer => ({
+    type: 'FeatureCollection',
+    features: layer.geoms.map(([t, polys], idx) => {
+      const props = {};
+      const row = layer.tbl.rows[idx];
+      layer.tbl.cols.forEach((c, j) => { props[c] = row[j]; });
+      const coords = polys.map(poly => poly.map(buildRing));
+      return {
+        type: 'Feature',
+        properties: props,
+        geometry: {
+          type: t === 0 ? 'Polygon' : 'MultiPolygon',
+          coordinates: t === 0 ? coords[0] : coords,
+        },
+      };
+    }),
+  });
+  return {
+    cisp: buildLayer(data.cisp),
+    upp: buildLayer(data.upp),
+    centroids: {
+      type: 'FeatureCollection',
+      features: data.cent.map(([x, y, deaths]) => ({
+        type: 'Feature',
+        properties: { policiais_mortos: deaths },
+        geometry: { type: 'Point', coordinates: [x / scale, y / scale] },
+      })),
+    },
+    window: data.window,
+  };
+}
 
 const map = new maplibregl.Map({
   container: 'map',
@@ -319,63 +532,93 @@ function ramp() {
       -0.8,'#2166ac', -0.3,'#92c5de', 0,'#2a2f3a', 0.3,'#f4a582', 0.8,'#b2182b'],
       prop: 'policing_gap' };
   }
-  const prop = perKm2 ? metric + '_km2' : metric;
-  const vals = CISP.features.map(f => f.properties[prop] || 0);
+  const vals = CISP.features.map(f => {
+    const p = f.properties;
+    const v = p[metric] || 0;
+    return perKm2 ? v / Math.max(p.areakm2 || 0, 1e-6) : v;
+  });
   const breaks = quantiles(vals, 4);
   const colors = mode === 'crime'
     ? ['#2a2f3a','#7a3b8f','#c0392b','#f39c12','#f7dc6f']
     : ['#2a2f3a','#1a5276','#1e8449','#52be80','#d4ef9e'];
-  const expr = ['step',['get',prop], colors[0]];
+  const valExpr = perKm2
+    ? ['/', ['coalesce', ['get', metric], 0], ['max', ['coalesce', ['get', 'areakm2'], 0], 1e-6]]
+    : ['coalesce', ['get', metric], 0];
+  const expr = ['step', valExpr, colors[0]];
   breaks.forEach((b,i)=>expr.push(b, colors[i+1]));
-  return {expr, breaks, colors, prop};
+  return {expr, breaks, colors, prop: metric};
 }
 
 function refresh() {
+  if (!ready) return;
   const r = ramp();
   map.setPaintProperty('cisp-fill','fill-color', r.expr);
   map.setPaintProperty('cisp-fill','fill-opacity', mode==='gap'?0.85:0.7);
   const lg = document.getElementById('legend');
   if (mode === 'gap') {
-    lg.innerHTML = '<div class="lrow"><span class="sw" style="background:#b2182b"></span>crime ≫ activity (under-policed)</div>'
-      + '<div class="lrow"><span class="sw" style="background:#2166ac"></span>activity ≫ crime</div>';
+    lg.innerHTML =
+      '<div class="lrow"><span class="sw" style="background:#b2182b"></span>'
+      + 'crime ≫ activity (under-policed)</div>'
+      + '<div class="lrow"><span class="sw" style="background:#2166ac"></span>'
+      + 'activity ≫ crime</div>';
     return;
   }
-  let html = `<div class="lrow" style="margin-bottom:4px"><b>${LABELS[r.prop]||r.prop}</b></div>`
+  const title = `${LABELS[r.prop]||r.prop}${perKm2 ? ' / km²' : ''}`;
+  let html = `<div class="lrow" style="margin-bottom:4px"><b>${title}</b></div>`
     + `<div class="lrow"><span class="sw" style="background:${r.colors[0]}"></span>0 / low</div>`;
-  r.breaks.forEach((b,i)=>{ html += `<div class="lrow"><span class="sw" style="background:${r.colors[i+1]}"></span>≥ ${fmt(b)}</div>`; });
+  r.breaks.forEach((b,i)=>{
+    html += `<div class="lrow"><span class="sw" style="background:${r.colors[i+1]}"></span>`
+      + `≥ ${fmt(b)}</div>`;
+  });
   lg.innerHTML = html;
 }
 function fmt(v){ return v>=1000 ? (v/1000).toFixed(1)+'k' : Math.round(v*10)/10; }
 
-map.on('load', () => {
-  map.addSource('cisp', {type:'geojson', data:CISP});
-  map.addSource('upp', {type:'geojson', data:UPP});
-  map.addSource('centroids', {type:'geojson', data:CENTROIDS});
-  map.addLayer({id:'cisp-fill', type:'fill', source:'cisp',
-    paint:{'fill-color':'#2a2f3a','fill-opacity':0.7}});
-  map.addLayer({id:'cisp-line', type:'line', source:'cisp',
-    paint:{'line-color':'#0b0d11','line-width':0.8,'line-opacity':0.9}});
-  map.addLayer({id:'upp-fill', type:'fill', source:'upp',
-    paint:{'fill-color':'#f1c40f','fill-opacity':0.12}});
-  map.addLayer({id:'upp-line', type:'line', source:'upp',
-    paint:{'line-color':'#f1c40f','line-width':1.6,'line-dasharray':[3,2]}});
-  map.addLayer({id:'deaths', type:'circle', source:'centroids',
-    paint:{'circle-radius':['interpolate',['linear'],['get','policiais_mortos'],0,0,1,4,10,10,30,16],
-      'circle-color':'#e74c3c','circle-opacity':0.85,'circle-stroke-color':'#fff','circle-stroke-width':1}});
-  map.setLayoutProperty('deaths','visibility','visible');
-  document.getElementById('note').innerHTML =
-    `Source: ISP-RJ open data (ispdados.rj.gov.br), last 12 consolidated months
-     <b>${WINDOW[0]} – ${WINDOW[WINDOW.length-1]}</b>. Registro de Ocorrência titles;
-     one record may carry several titles. Gap layer: rank-percentile difference
-     (crime vs police activity) per CISP area.`;
-  refresh();
-  populate();
-});
+Promise.all([decodePayload(), new Promise(resolve => map.on('load', resolve))])
+  .then(([decoded]) => {
+    CISP = decoded.cisp;
+    UPP = decoded.upp;
+    CENTROIDS = decoded.centroids;
+    WINDOW = decoded.window;
+    map.addSource('cisp', {type:'geojson', data:CISP});
+    map.addSource('upp', {type:'geojson', data:UPP});
+    map.addSource('centroids', {type:'geojson', data:CENTROIDS});
+    map.addLayer({id:'cisp-fill', type:'fill', source:'cisp',
+      paint:{'fill-color':'#2a2f3a','fill-opacity':0.7}});
+    map.addLayer({id:'cisp-line', type:'line', source:'cisp',
+      paint:{'line-color':'#0b0d11','line-width':0.8,'line-opacity':0.9}});
+    map.addLayer({id:'upp-fill', type:'fill', source:'upp',
+      paint:{'fill-color':'#f1c40f','fill-opacity':0.12}});
+    map.addLayer({id:'upp-line', type:'line', source:'upp',
+      paint:{'line-color':'#f1c40f','line-width':1.6,'line-dasharray':[3,2]}});
+    map.addLayer({id:'deaths', type:'circle', source:'centroids',
+      paint:{
+        'circle-radius':['interpolate',['linear'],['get','policiais_mortos'],0,0,1,4,10,10,30,16],
+        'circle-color':'#e74c3c','circle-opacity':0.85,
+        'circle-stroke-color':'#fff','circle-stroke-width':1}});
+    const uppVis = document.getElementById('upp').checked ? 'visible' : 'none';
+    ['upp-fill','upp-line'].forEach(l=>map.setLayoutProperty(l,'visibility',uppVis));
+    const deathsVis = document.getElementById('deaths').checked ? 'visible' : 'none';
+    map.setLayoutProperty('deaths','visibility',deathsVis);
+    document.getElementById('note').innerHTML =
+      `Source: ISP-RJ open data (ispdados.rj.gov.br), last 12 consolidated months
+       <b>${WINDOW[0]} – ${WINDOW[WINDOW.length-1]}</b>. Registro de Ocorrência titles;
+       one record may carry several titles. Gap layer: rank-percentile difference
+       (crime vs police activity) per CISP area.`;
+    ready = true;
+    populate();
+  })
+  .catch(err => {
+    console.error('Failed to decode ISP map payload:', err);
+    document.getElementById('note').textContent =
+      `Error decoding map data: ${err && err.message ? err.message : String(err)}`;
+  });
 
 function populate() {
   const sel = document.getElementById('metric');
   const src = mode==='act' ? ACT_METRICS : CRIME_METRICS;
-  sel.innerHTML = Object.entries(src).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+  sel.innerHTML = Object.entries(src)
+    .map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
   sel.value = metric in src ? metric : Object.keys(src)[0];
   metric = sel.value;
   document.getElementById('metric-label').textContent =
@@ -394,9 +637,12 @@ function populate() {
 document.getElementById('metric').onchange = e => { metric = e.target.value; refresh(); };
 document.getElementById('perkm2').onchange = e => { perKm2 = e.target.checked; refresh(); };
 document.getElementById('upp').onchange = e => {
-  ['upp-fill','upp-line'].forEach(l=>map.setLayoutProperty(l,'visibility',e.target.checked?'visible':'none'));
+  if (!ready) return;
+  const vis = e.target.checked ? 'visible' : 'none';
+  ['upp-fill','upp-line'].forEach(l=>map.setLayoutProperty(l,'visibility',vis));
 };
 document.getElementById('deaths').onchange = e => {
+  if (!ready) return;
   map.setLayoutProperty('deaths','visibility',e.target.checked?'visible':'none');
 };
 
@@ -404,10 +650,11 @@ map.on('click','cisp-fill', e => {
   const p = e.features[0].properties;
   const rows = ORDER.filter(k=>p[k]!==undefined && p[k]!==null)
     .map(k=>`<tr><td>${LABELS[k]||k}</td><td><b>${fmt(p[k])}</b></td></tr>`).join('');
+  const sub = `${p.munic||p.municipio||''} · AISP ${p.aisp} · ${(p.areakm2??0).toFixed(1)} km²`;
   new maplibregl.Popup()
     .setLngLat(e.lngLat)
     .setHTML(`<h3>CISP ${p.cisp} — ${p.territory||'n/a'}</h3>
-      <div style="color:#666;margin-bottom:6px">${p.munic||p.municipio||''} · AISP ${p.aisp} · ${(p.areakm2??0).toFixed(1)} km²</div>
+      <div style="color:#666;margin-bottom:6px">${sub}</div>
       <table>${rows}</table>`)
     .addTo(map);
 });
@@ -420,31 +667,50 @@ map.on('mouseleave','cisp-fill', () => map.getCanvas().style.cursor='');
 
 
 def write_map(cisp: dict, upp: dict, centroids: dict, window: list[str], out: Path) -> None:
-    html = (
-        MAP_CSS_JS.replace("__CISP_GEOJSON__", json.dumps(cisp, separators=(",", ":")))
-        .replace("__UPP_GEOJSON__", json.dumps(upp, separators=(",", ":")))
-        .replace("__CENTROIDS_GEOJSON__", json.dumps(centroids, separators=(",", ":")))
-        .replace("__WINDOW__", json.dumps(window))
-    )
+    payload = encode_map_payload(cisp, upp, centroids, window)
+    html = MAP_CSS_JS.replace("__ISP_DATA__", payload)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(html)
-    log.info("wrote %s (%.1f MB)", out, out.stat().st_size / 1e6)
+    log.info("wrote %s (%.1f KB)", out, out.stat().st_size / 1e3)
+
+
+def load_from_geojson() -> tuple[dict, dict, dict, list[str]]:
+    cisp = json.loads((OUT_GEO / "isp_cisp.geojson").read_text())
+    upp = json.loads((OUT_GEO / "isp_upp.geojson").read_text())
+    centroids = json.loads((OUT_GEO / "isp_centroids.geojson").read_text())
+    stats_path = RAW / FILES["stats"]
+    window_path = OUT_GEO / "isp_window.json"
+    if stats_path.exists():
+        _, window = load_stats(stats_path)
+    elif window_path.exists():
+        window = json.loads(window_path.read_text())
+    else:
+        raise FileNotFoundError(
+            f"Cannot determine ISP window: neither {stats_path} nor {window_path} exists"
+        )
+    return cisp, upp, centroids, window
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(prog="etl.isp_map")
     ap.add_argument("--out", default=str(OUT_MAP))
     ap.add_argument("--geojson", action="store_true", help="also write standalone geojson files")
+    ap.add_argument(
+        "--from-geojson",
+        action="store_true",
+        help="rebuild map HTML from existing data/processed/isp_*.geojson files",
+    )
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
-    cisp, upp, centroids, window = build_geojson()
+    cisp, upp, centroids, window = load_from_geojson() if args.from_geojson else build_geojson()
     if args.geojson:
         OUT_GEO.mkdir(parents=True, exist_ok=True)
         for name, data in [
             ("isp_cisp.geojson", cisp),
             ("isp_upp.geojson", upp),
             ("isp_centroids.geojson", centroids),
+            ("isp_window.json", window),
         ]:
             (OUT_GEO / name).write_text(json.dumps(data))
             log.info("wrote %s", OUT_GEO / name)
